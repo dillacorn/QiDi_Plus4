@@ -29,6 +29,9 @@ My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained
 
 ## Orca Slicer printer profiles
 
+> [!CAUTION]
+> Update both the printer and filament profiles together. Older filament presets contain a bed purge that can run again on return to the initial filament during a multicolor print, lowering Z to 0.28 mm and risking a collision. The corrected profiles run the adaptive bed purge only in printer start G-code; filament start G-code must not contain bed purge moves. Re-select the updated presets in existing projects (including saved 3MF files), remove any stale per-filament purge overrides, and re-slice all affected G-code. Before printing, verify the startup purge occurs only before the first layer and never during a tool change.
+
 | Profile | Filament path and behavior |
 | --- | --- |
 | `AMS MANAGED` | Normal QiDi Box operation, with AMS startup, loading, unloading, and tool-change management. |
