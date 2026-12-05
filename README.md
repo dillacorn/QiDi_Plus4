@@ -3,7 +3,7 @@
 My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained Klipper `gcode_macro.cfg` / `printer.cfg` adjustments that can be changed in the Fluidd UI.
 
 > [!IMPORTANT]
-> **Choose the printer profile that matches the physical filament path.** Switching from high-temperature to lower-temperature filament without a proper unload can jam the hotend. An external-spool print must not start while the QiDi Box still reports a synchronized slot. See [filament handling and AMS safety](docs/filament-and-ams.md).
+> **Choose the printer profile that matches the physical filament path.** Switching from high-temperature to lower-temperature filament without a proper unload can jam the hotend. An external-spool print must not start while the QiDi Box still reports a loaded/synchronized slot, an occupied rear hub, or unresolved recovery state. See [filament handling and AMS safety](docs/filament-and-ams.md).
 
 ## Find a guide
 
@@ -13,6 +13,8 @@ My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained
 - **[Z-offset & bed leveling](docs/calibration.md)**: `get_zoffset`, QiDi leveling macros, and manual bed tramming.
 
 ### Performance and controls
+
+- **[Experimental cutter tension extension](docs/cutter-tension.md)**: optional stock QIDI Box host-side hook, disabled by default. Runtime interception confirmed; improved cutting reliability not demonstrated.
 
 - **[Interfaces, performance & timelapse](docs/performance-and-interfaces.md)**: stock touchscreen, Fluidd, external KlipperScreen, optional host tuning, Obico, and timelapse settings.
 
@@ -35,9 +37,9 @@ My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained
 | `AMS DIRECT` | Filament runs through the QiDi Box, but the print uses `AMS=0` and skips AMS startup/tool-change management. |
 | `EXTERNAL SPOOL` | Filament bypasses the QiDi Box; the profile uses `AMS=0 SOURCE=EXTERNAL`. |
 
-TPU-specific `AMS DIRECT - TPU` and `EXTERNAL SPOOL - TPU` profiles retain their existing TPU tuning.
+Normal `AMS MANAGED` and `AMS DIRECT` profiles request end-of-print cut/unload for a verified loaded Box slot. `EXTERNAL SPOOL` cuts only; a direct-feed setup without a tracked Box slot also cuts only. All three have optional `- NO CUT` variants for retaining filament at completion. TPU-specific `AMS DIRECT - TPU` and `EXTERNAL SPOOL - TPU` profiles retain their existing tuning and never cut or unload at completion. **Do not leave retained filament in the PTFE path during chamber preheating.** See [end-of-print filament policy](docs/filament-and-ams.md#end-of-print-filament-policy) for guards, limitations, and manual recovery.
 
-**External-spool safety:** Unload the active filament using the QiDi Box unload procedure before feeding an external spool. Manually pulling filament from the toolhead does not reset Box synchronization. The `PRINT_START` external-spool guard rejects prints while the enabled Box reports a synchronized slot; `AMS DIRECT` is intentionally exempt.
+**External-spool safety:** Unload the active filament using the QiDi Box unload procedure before feeding an external spool. Manually pulling filament from the toolhead does not reset Box synchronization. The `PRINT_START` external-spool guard also checks stale loaded-slot records, pending recovery and the connected rear hub, even with Box management disabled. `AMS DIRECT` intentionally permits manual routing through the Box, but inconsistent state prevents automatic end cutting or unloading.
 
 ## Optional host tuning
 

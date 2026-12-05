@@ -82,7 +82,7 @@
     "long_retractions_when_cut": [
         "0"
     ],
-    "machine_end_gcode": "G92 E0\nG1 E-3 F1800\nG0 Z{min(max_print_height, max_layer_z + 3)} F600\nG0 Y290 F12000\nG0 X90 Y290 F12000\n{if max_layer_z < max_print_height / 2}G1 Z{max_print_height / 2 + 10} F600{else}G1 Z{min(max_print_height, max_layer_z + 3)} F600{endif}\nM400\nPRINT_END",
+    "machine_end_gcode": "G90\nM83\nG92 E0\nG1 E-3 F1800\n{if max_layer_z + 5 <= max_print_height}\nG0 Z{max_layer_z + 5} F600\nG0 Y290 F12000\nG0 X90 Y290 F12000\n{if max_layer_z < max_print_height / 2}G1 Z{max_print_height / 2 + 10} F600{endif}\n{else}\nM118 PRINT_END: insufficient top clearance; skipping XY park and cutter\n{endif}\nM400\nPRINT_END SOURCE=EXTERNAL FINISH={if max_layer_z + 5 > max_print_height}KEEP{elsif filament_type[current_extruder] == \"TPU\"}KEEP{else}CUT{endif} MAX_LAYER_Z={max_layer_z}",
     "machine_load_filament_time": "0",
     "machine_max_acceleration_e": [
         "5000",
@@ -203,7 +203,7 @@
         "Direct Drive Standard"
     ],
     "printer_model": "Qidi X-Plus 4",
-    "printer_notes": "External spool only. PRINT_START refuses to begin while the QIDI Box still reports a loaded/synchronized slot.",
+    "printer_notes": "External spool only. PRINT_START refuses to begin while the QIDI Box still reports a loaded/synchronized slot. Cuts only at completion; manually withdraw upstream filament before chamber preheat.",
     "printer_settings_id": "Qidi Plus4 0.4 nozzle - EXTERNAL SPOOL",
     "printer_structure": "undefine",
     "printer_technology": "FFF",
