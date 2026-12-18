@@ -81,8 +81,32 @@ class FilamentLifecycle(unittest.TestCase):
                 saved(p).update(retry_step=None,load_retry_num=0)
                 render('_PLUS_CHECK_START_SOURCE',p,SOURCE='AMS_MANAGED',AMS=1)
 
+    def test_recovered_retry_with_matching_historical_slot(self):
+        # Exact second reported recovery: slot3 normal, no synced slot, counter
+        # 2000, historical last_load_slot and matching stock unload error.
+        for i in range(16):
+            for counter in (1000, 2000, 3000):
+                for historical in ('slot-1', f'slot{i}'):
+                    with self.subTest(slot=i, counter=counter, historical=historical):
+                        p=fixture(4)
+                        sv=saved(p)
+                        sv.update(last_load_slot=historical, retry_step=f'QDE_004_009_{i}',
+                                  load_retry_num=counter, ams_loaded_tool=-1, extrude_state=-1)
+                        p['hall_filament_width_sensor']['Diameter']=.04
+                        out=render('_PLUS_RECONCILE_UNLOADED_BOX',p)
+                        self.assertIn('SAVE_VARIABLE VARIABLE=retry_step VALUE=None',out)
+                        self.assertIn('SAVE_VARIABLE VARIABLE=load_retry_num VALUE=0',out)
+                        self.assertEqual('SAVE_VARIABLE VARIABLE=last_load_slot' in out, historical!='slot-1')
+                        self.assertNotIn('G1 ',out)
+                        if historical!='slot-1':
+                            self.assertLess(out.index('SAVE_VARIABLE VARIABLE=last_load_slot'),out.index('SAVE_VARIABLE VARIABLE=retry_step'))
+                        sv.update(last_load_slot='slot-1',retry_step=None,load_retry_num=0)
+                        render('_PLUS_CHECK_START_SOURCE',p,SOURCE='AMS_MANAGED',AMS=1)
+
     def test_recovery_refuses_conflicting_or_missing_evidence(self):
-        changes=[lambda p:saved(p).update(last_load_slot='slot3'),
+        changes=[lambda p:saved(p).update(last_load_slot='slot2'),
+                 lambda p:saved(p).update(load_retry_num=1500),
+                 lambda p:saved(p).update(load_retry_num=0),
                  lambda p:saved(p).update(slot_sync='slot3'),
                  lambda p:saved(p).update(slot3=-2),
                  lambda p:saved(p).update(slot2=2),
@@ -102,7 +126,7 @@ class FilamentLifecycle(unittest.TestCase):
                  lambda p:p['pause_resume'].update(is_paused=True)]
         for i,mutate in enumerate(changes):
             with self.subTest(case=i):
-                p=fixture();saved(p).update(retry_step='QDE_004_009_3',load_retry_num=1000);mutate(p)
+                p=fixture();saved(p).update(last_load_slot='slot3',retry_step='QDE_004_009_3',load_retry_num=2000);mutate(p)
                 self.assertNotIn('SAVE_VARIABLE',render('_PLUS_RECONCILE_UNLOADED_BOX',p))
                 for source,ams in [('AMS_MANAGED',1),('AMS_DIRECT',0),('EXTERNAL',0),('AUTO',0)]:
                     with self.assertRaises(ValueError): render('_PLUS_CHECK_START_SOURCE',p,SOURCE=source,AMS=ams)
