@@ -1,5 +1,6 @@
 # Optional cutter-only override for the verified stock QIDI Box build.
-# No additional feeder movement: retain the stock pull and defer its disable.
+# Optional, independent feeder-hold and blade-stroke experiments.
+# No additional feeder movement or deeper blade travel.
 import hashlib
 import logging
 import re
@@ -12,6 +13,14 @@ class CutterTension:
         'box_stepper': 'd3168f9067cf81bad1b5ad86c2219b72de66a5a8d68bea10e141fbe407cda867',
     }
     COMMAND = 'CUT_FILAMENT'
+    # Exact strings at 0x787f8 and 0x78470 in the pinned box_extras.so.
+    # Both are passed to gcode.run_script_from_command by cmd_CUT_FILAMENT.
+    APPROACH = 'M400\nG1 X304 F24000\nG1 Y20 F24000\n'
+    STOCK_BLADE = ('G1 Y4.5 F5000\nG4 P500\nG1 Y8 F9000\n'
+                   'G1 Y4.3 F1500\nG4 P500\nG1 Y20 F9000\n')
+    # Repeat only the exact stock blade block, not the CUT_FILAMENT handler.
+    # Each complete cycle ends at the stock Y20 release position.
+    BLADE = STOCK_BLADE * 2
 
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -23,6 +32,14 @@ class CutterTension:
         self.reason = 'not checked'
         self.last = 'not run'
         self.original = None
+        self.stroke_requested = config.getboolean('repeat_blade', False)
+        self.stroke_enabled = False
+        self.stroke_compatible = False
+        self.stroke_busy = False
+        self.stroke_last = 'not run'
+        self.stroke_reason = 'not checked'
+        self.gcode.register_command('PLUS_CUTTER_STROKE', self.cmd_stroke,
+                                    desc='Report or enable/disable repeated blade strokes')
         self.gcode.register_command('PLUS_CUTTER_TENSION', self.cmd_status,
                                     desc='Report or enable/disable cutter tension')
         self.printer.register_event_handler('klippy:ready', self.ready)
@@ -92,18 +109,164 @@ class CutterTension:
             handlers[self.COMMAND] = self.cut
         except Exception as error:
             self.reason = str(error)
+            self.stroke_reason = self.reason
             logging.warning('plus4_cutter_tension: stock cutting retained: %s', error)
             return
         self.compatible = True
         self.enabled = self.requested
         self.reason = 'verified firmware and stock handler'
         logging.info('plus4_cutter_tension: ready, enabled=%s', self.enabled)
+        try:
+            self.verify_script_hook()
+            self.stroke_compatible = True
+            self.stroke_enabled = self.stroke_requested and not self.enabled
+            self.stroke_reason = ('disable feeder hold before enabling blade strokes'
+                                  if self.enabled else 'verified firmware and script hook')
+        except Exception as error:
+            self.stroke_reason = str(error)
+            logging.warning('plus4_cutter_tension: stock blade retained: %s', error)
+
+    def verify_script_hook(self):
+        name = 'run_script_from_command'
+        if name in vars(self.gcode) or not callable(getattr(self.gcode, name, None)):
+            raise ValueError('blade script method unavailable or already overridden')
+        original = getattr(self.gcode, name)
+        try:
+            setattr(self.gcode, name, original)
+            if vars(self.gcode).get(name) is not original:
+                raise ValueError('blade script instance hook unavailable')
+        finally:
+            if vars(self.gcode).get(name) is original:
+                delattr(self.gcode, name)
+
+    def blade_geometry_safe(self):
+        # The verified stock approach must have placed the commanded toolhead
+        # at X304 Y20 with absolute, unshifted XY coordinates.
+        now = self.printer.get_reactor().monotonic()
+        move = self.printer.lookup_object('gcode_move').get_status(now)
+        toolhead = self.printer.lookup_object('toolhead').get_status(now)
+        pos, physical = move['gcode_position'], move['position']
+        lo, hi = toolhead['axis_minimum'], toolhead['axis_maximum']
+        checks = (
+            (move['absolute_coordinates'], 'relative coordinates'),
+            (all(axis in toolhead['homed_axes'] for axis in 'xyz'), 'axes not homed'),
+            (abs(pos[0] - 304) <= 0.05 and abs(pos[1] - 20) <= 0.05,
+             'unexpected commanded XY: %s,%s' % (pos[0], pos[1])),
+            (abs(physical[0] - pos[0]) < 0.05 and abs(physical[1] - pos[1]) < 0.05,
+             'shifted XY coordinates'),
+            (lo[0] <= 304 <= hi[0] and lo[1] <= 4.3 <= 20 <= hi[1],
+             'cutter outside axis limits'),
+        )
+        failed = [reason for ok, reason in checks if not ok]
+        if failed:
+            self.stroke_reason = '; '.join(failed)
+        return not failed
+
+    def cmd_stroke(self, gcmd):
+        requested = gcmd.get_int('ENABLE', None, minval=0, maxval=1)
+        if requested is not None:
+            if self.stroke_busy or self.busy:
+                raise gcmd.error('Cutter is busy')
+            if requested and (not self.stroke_compatible or self.enabled):
+                raise gcmd.error('Blade stroke unavailable: ' +
+                                 ('disable feeder hold first' if self.enabled else self.stroke_reason))
+            self.stroke_enabled = bool(requested)
+            if requested:
+                self.stroke_reason = 'verified firmware and script hook'
+        gcmd.respond_info('PLUS_CUTTER_STROKE compatible=%d enabled=%d last=%s reason=%s'
+                          % (self.stroke_compatible, self.stroke_enabled,
+                             self.stroke_last, self.stroke_reason))
+
+    def cut(self, raw_gcmd):
+        if self.stroke_busy or self.busy:
+            raise self.printer.command_error('Nested CUT_FILAMENT refused')
+        if not self.stroke_enabled:
+            self.stroke_last = 'stock (disabled)'
+            return self.cut_with_tension(raw_gcmd)
+
+        # Scope the script hook to one invocation of the original stock handler.
+        # Do not modify unrelated scripts, feeder calls, or another command.
+        try:
+            self.verify_script_hook()
+        except Exception as error:
+            self.stroke_enabled = False
+            self.stroke_last = 'stock (script hook unavailable)'
+            self.stroke_reason = str(error)
+            return self.cut_with_tension(raw_gcmd)
+
+        original = self.gcode.run_script_from_command
+        approached = False
+        replaced = False
+        seen_blade = False
+        self.stroke_busy = True
+        self.stroke_last = 'stock (no matching blade block)'
+
+        def script_hook(script):
+            nonlocal approached, replaced, seen_blade
+            # The pinned firmware concatenates the approach onto a preceding
+            # positioning script (PyNumber_InPlaceAdd at 0x4f8a0).
+            # Match it only as the exact final block on a line boundary.
+            if (isinstance(script, str) and
+                    (script == self.APPROACH or script.endswith('\n' + self.APPROACH))):
+                result = original(script)
+                approached = True
+                return result
+            if script != self.STOCK_BLADE:
+                return original(script)
+            if replaced:
+                raise self.printer.command_error('Unexpected repeated blade block refused')
+            if seen_blade:
+                return original(script)
+            seen_blade = True
+            try:
+                if not approached:
+                    self.stroke_reason = 'stock approach block not observed'
+                safe = approached and self.blade_geometry_safe()
+            except Exception as error:
+                safe = False
+                self.stroke_reason = 'blade preflight exception: ' + str(error)
+                logging.warning('plus4_cutter_tension: blade preflight failed: %s', error)
+            if not safe:
+                self.stroke_enabled = False
+                self.stroke_last = 'stock (blade preflight failed)'
+                logging.warning('plus4_cutter_tension: %s', self.stroke_reason)
+                return original(script)
+            replaced = True
+            result = original(self.BLADE)
+            self.stroke_last = 'blade block substituted (cut not verified)'
+            return result
+
+        try:
+            self.gcode.run_script_from_command = script_hook
+            if vars(self.gcode).get('run_script_from_command') is not script_hook:
+                raise ValueError('blade script hook unavailable')
+            result = self.cut_with_tension(raw_gcmd)
+            if not replaced:
+                self.stroke_enabled = False
+            return result
+        except BaseException:
+            self.stroke_enabled = False
+            self.stroke_last = 'error (blade override disabled)'
+            raise
+        finally:
+            try:
+                if vars(self.gcode).get('run_script_from_command') is script_hook:
+                    del self.gcode.run_script_from_command
+            except BaseException:
+                self.stroke_enabled = False
+                self.stroke_last = 'error (blade hook cleanup failed)'
+                self.printer.invoke_shutdown('Plus4 blade script hook cleanup failed')
+                raise
+            finally:
+                self.stroke_busy = False
 
     def cmd_status(self, gcmd):
         requested = gcmd.get_int('ENABLE', None, minval=0, maxval=1)
         if requested is not None:
-            if self.busy:
+            if self.busy or self.stroke_busy:
                 raise gcmd.error('Cutter tension is busy')
+            if requested and self.stroke_enabled:
+                raise gcmd.error('Disable blade strokes before enabling cutter tension')
             if requested and not self.compatible:
                 raise gcmd.error('Cutter tension unavailable: ' + self.reason)
             self.enabled = bool(requested)
@@ -112,9 +275,12 @@ class CutterTension:
 
     def get_status(self, eventtime):
         return {'compatible': self.compatible, 'enabled': self.enabled,
-                'last': self.last, 'reason': self.reason, 'busy': self.busy}
+                'last': self.last, 'reason': self.reason, 'busy': self.busy,
+                'stroke_compatible': self.stroke_compatible,
+                'stroke_enabled': self.stroke_enabled, 'stroke_busy': self.stroke_busy,
+                'stroke_last': self.stroke_last, 'stroke_reason': self.stroke_reason}
 
-    def cut(self, raw_gcmd):
+    def cut_with_tension(self, raw_gcmd):
         if not self.enabled:
             self.last = 'stock (disabled)'
             return self.original(raw_gcmd)

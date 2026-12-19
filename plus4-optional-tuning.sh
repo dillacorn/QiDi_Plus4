@@ -1545,6 +1545,337 @@ status_report() {
     read -r -p "Press Enter to continue..." _
 }
 
+cutter_action() {
+    local action="$1"
+    local script_dir
+    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" || return 1
+    if ! command -v python3 >/dev/null; then
+        echo "Python 3 is required for Double Cut management."
+        return 1
+    fi
+    python3 - "$action" "$script_dir" "$BACKUP_ROOT" <<'PLUS4_CUTTER_PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+SECTION = 'plus4_cutter_tension'
+SOURCE_FILE = 'plus4_cutter_tension.py'
+SOURCE_HASH = 'e2b0b1b231b2fba24e3f4baacacec827eec709bfbe019b4fd47162b3f930a381'
+KNOWN_HASHES = {SOURCE_HASH,
+                '0bd45de237931a3d3a0697bab77fb3580c370e0cc332e0b6e38f9604e733ca4e',
+                '86e658ce7e2242ca6157a31bbb1ff4bd63a47e5a7aa99107addcb264e534f561'}
+FIRMWARE_HASHES = {
+    'box_extras.so': '5365ce78cff4d0e5fb480ee1366addfae227606ee7b28f16d97da3224d490cd3',
+    'box_stepper.so': 'd3168f9067cf81bad1b5ad86c2219b72de66a5a8d68bea10e141fbe407cda867',
+}
+SOURCE_URL = ('https://raw.githubusercontent.com/dillacorn/QiDi_Plus4/main/'
+              'Fluidd/klipper-extras/' + SOURCE_FILE)
+URL = 'http://127.0.0.1:7125'
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def api(path):
+    with urllib.request.urlopen(URL + path, timeout=10) as response:
+        return json.load(response)['result']
+
+
+def query(*names):
+    return api('/printer/objects/query?' + '&'.join(
+        urllib.parse.quote(name, safe='') for name in names))['status']
+
+
+def locate(info):
+    config = Path(info['config_file'])
+    extras = Path(info['klipper_path']) / 'klippy' / 'extras'
+    require(config.is_absolute() and config.is_file() and not config.is_symlink(),
+            'Unable to identify a regular live printer.cfg')
+    require(extras.is_absolute() and extras.is_dir(), 'Klipper extras directory unavailable')
+    target = extras / SOURCE_FILE
+    require(not target.is_symlink() and (not target.exists() or target.is_file()),
+            'Cutter extra path is not a regular file')
+    return config, extras, target
+
+
+def preflight():
+    info = api('/printer/info')
+    require(info.get('state') == 'ready', 'Klipper must be ready')
+    status = query('print_stats', 'virtual_sdcard', 'pause_resume', 'heaters',
+                   'box_extras', 'save_variables', 'configfile')
+    require(status['print_stats']['state'] in ('standby', 'complete', 'cancelled', 'error')
+            and status['virtual_sdcard']['is_active'] is False
+            and status['pause_resume']['is_paused'] is False, 'Printer is not idle')
+    heaters = status['heaters']['available_heaters']
+    require(isinstance(heaters, list) and 'extruder' in heaters and 'heater_bed' in heaters,
+            'Unable to identify all heater targets')
+    values = query(*heaters)
+    require(all(float(values[name]['target']) == 0 for name in heaters), 'A heater is active')
+    sv = status['save_variables']['variables']
+    require(int(status['box_extras']['box_button_state']) == 0
+            and int(sv['is_tool_change']) == 0 and sv['retry_step'] is None,
+            'AMS busy or recovery pending; resolve through normal Box controls')
+    require(not api('/server/job_queue/status')['queued_jobs'], 'A print is queued')
+    return info, status['configfile']['config'].get(SECTION)
+
+
+def disabled(value):
+    return str(value).strip().lower() in ('false', '0', 'no', 'off')
+
+
+def config_for(original, active, install):
+    # Only a root-file section with known options is eligible. Never rewrite
+    # other sections, includes, user calibration, or automatic SAVE_CONFIG.
+    text = original.decode('utf-8')
+    lines = text.splitlines(keepends=True)
+    header = re.compile(r'^\s*\[plus4_cutter_tension\]\s*(?:[#;].*)?$')
+    boundary = re.compile(r'^\s*\[|^#\*#')
+    matches = [i for i, line in enumerate(lines) if header.fullmatch(line.rstrip('\r\n'))]
+    require(len(matches) <= 1, 'Duplicate cutter sections')
+    require(bool(matches) == (active is not None), 'Cutter section is included or inconsistent; edit manually')
+    if active is not None:
+        require(set(active) <= {'enable', 'repeat_blade'}, 'Unknown cutter config options')
+        require(disabled(active.get('enable', False)), 'Feeder hold is enabled; disable it separately first')
+        start = matches[0]
+        end = next((i for i in range(start + 1, len(lines)) if boundary.match(lines[i])), len(lines))
+        options = []
+        for i in range(start + 1, end):
+            clean = lines[i].strip()
+            if not clean or clean.startswith(('#', ';')):
+                continue
+            match = re.fullmatch(r'(enable|repeat_blade)\s*[:=]\s*(true|false|yes|no|on|off|0|1)\s*(?:[#;].*)?', clean, re.I)
+            require(match is not None and match.group(1).lower() not in options,
+                    'Unexpected cutter section content; refusing to rewrite')
+            options.append(match.group(1).lower())
+        # Keep comments and blank lines; replace only header/known options.
+        keep = [line for line in lines[start + 1:end] if not line.strip() or line.lstrip().startswith(('#', ';'))]
+        lines[start:end] = (['[plus4_cutter_tension]\n', 'enable: false\n',
+                             'repeat_blade: true\n'] if install else []) + keep
+    elif install:
+        start = next((i for i, line in enumerate(lines) if line.startswith('#*#')), len(lines))
+        if start and not lines[start - 1].endswith(('\n', '\r')):
+            lines[start - 1] += '\n'
+        lines[start:start] = ['\n[plus4_cutter_tension]\n', 'enable: false\n',
+                              'repeat_blade: true\n', '\n']
+    return ''.join(lines).encode('utf-8')
+
+
+def read_source(script_dir):
+    local = Path(script_dir) / 'Fluidd' / 'klipper-extras' / SOURCE_FILE
+    if local.is_file():
+        data = local.read_bytes()
+    else:
+        with urllib.request.urlopen(SOURCE_URL, timeout=20) as response:
+            data = response.read(100000)
+    require(digest(data) == SOURCE_HASH, 'Cutter source hash mismatch; use the matching helper release')
+    compile(data, SOURCE_FILE, 'exec')
+    return data
+
+
+def atomic_write(path, data, metadata):
+    require(not path.is_symlink(), 'Refusing to overwrite a symlink')
+    fd, tmp = tempfile.mkstemp(prefix='.' + path.name + '.', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, stat.S_IMODE(metadata.st_mode))
+        os.chown(tmp, metadata.st_uid, metadata.st_gid)
+        os.replace(tmp, str(path))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def unit_pid():
+    output = subprocess.check_output(['systemctl', 'show', 'klipper.service',
+                                      '-p', 'LoadState', '-p', 'ActiveState',
+                                      '-p', 'MainPID', '-p', 'ExecStart'], text=True)
+    props = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
+    require(props.get('LoadState') == 'loaded' and props.get('ActiveState') == 'active'
+            and '/home/mks/klippy-env/bin/python' in props.get('ExecStart', ''),
+            'Unrecognized Klipper service')
+    pid = int(props['MainPID'])
+    require(pid > 0, 'Klipper has no running PID')
+    return pid
+
+
+def status_report():
+    info = api('/printer/info')
+    config, extras, target = locate(info)
+    active = query('configfile')['configfile']['config'].get(SECTION)
+    if not target.exists() and active is None:
+        print('Double Cut: not installed (stock cutting)')
+        return
+    fingerprint = digest(target.read_bytes()) if target.exists() else None
+    print('Double Cut file:', 'current' if fingerprint == SOURCE_HASH else
+          'known older revision' if fingerprint in KNOWN_HASHES else 'missing or unrecognized')
+    print('Enabled at startup:', bool(active is not None and not disabled(active.get('repeat_blade', False))))
+    if active is not None:
+        runtime = query(SECTION)[SECTION]
+        print('Runtime compatible:', runtime.get('stroke_compatible', 'not available'))
+        print('Runtime enabled:', runtime.get('stroke_enabled', 'not available'))
+        print('Last cut:', runtime.get('stroke_last', 'not available'))
+        print('Reason:', runtime.get('stroke_reason', runtime.get('reason', 'not available')))
+    else:
+        print('No active cutter config section; stock cutting')
+
+
+def change(install, script_dir, backup_root):
+    info, active = preflight()
+    config, extras, target = locate(info)
+    original = config.read_bytes()
+    old_source = target.read_bytes() if target.exists() else None
+    require(old_source is None or digest(old_source) in KNOWN_HASHES,
+            'Unrecognized existing cutter extension; refusing to overwrite/remove')
+    if active is not None:
+        live = query(SECTION)[SECTION]
+        require(not live.get('busy') and not live.get('stroke_busy') and live.get('enabled') is False,
+                'Cutter busy or feeder hold enabled')
+    if install:
+        for name, expected in FIRMWARE_HASHES.items():
+            path = extras / name
+            require(path.is_file() and digest(path.read_bytes()) == expected,
+                    'Unsupported firmware module: ' + name)
+        source = read_source(script_dir)
+    else:
+        source = None
+        if active is None and old_source is None:
+            print('Double Cut: already uninstalled')
+            return
+    desired = config_for(original, active, install)
+    old_pid = unit_pid()
+    latest, latest_active = preflight()
+    require(locate(latest) == (config, extras, target) and latest_active == active
+            and config.read_bytes() == original and
+            (target.read_bytes() if target.exists() else None) == old_source,
+            'Printer files or config changed during preflight')
+    backup_base = Path(backup_root) / 'double-cut'
+    backup_base.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix='change-', dir=str(backup_base)))
+    shutil.copy2(str(config), str(backup / 'printer.cfg'))
+    if old_source is not None:
+        shutil.copy2(str(target), str(backup / SOURCE_FILE))
+    print('Backup:', backup, flush=True)
+    config_metadata = config.stat()
+    file_metadata = target.stat() if target.exists() else (extras / 'box_extras.so').stat() if install else None
+    try:
+        if install:
+            atomic_write(target, source, file_metadata)
+        if desired != original:
+            atomic_write(config, desired, config_metadata)
+        if not install and target.exists():
+            target.unlink()
+        require(config.read_bytes() == desired
+                and (target.read_bytes() == source if install else not target.exists()),
+                'Written files failed verification')
+    except BaseException:
+        if old_source is not None:
+            atomic_write(target, old_source, file_metadata)
+        elif target.exists() and digest(target.read_bytes()) == SOURCE_HASH:
+            target.unlink()
+        if config.read_bytes() != original:
+            atomic_write(config, original, config_metadata)
+        raise
+    print('Restarting Klipper service to reload Python...', flush=True)
+    subprocess.run(['systemctl', 'restart', 'klipper.service'], check=True)
+    last_error = 'not ready'
+    for _ in range(40):
+        time.sleep(2)
+        try:
+            current = api('/printer/info')
+            if current.get('state') != 'ready':
+                last_error = current.get('state_message', 'not ready')
+                continue
+            require(unit_pid() != old_pid, 'Klipper process did not restart')
+            current_active = query('configfile')['configfile']['config'].get(SECTION)
+            require(config.read_bytes() == desired, 'Config changed during restart')
+            if install:
+                runtime = query(SECTION)[SECTION]
+                require(current_active is not None
+                        and runtime.get('stroke_compatible') is True
+                        and runtime.get('stroke_enabled') is True
+                        and runtime.get('enabled') is False
+                        and digest(target.read_bytes()) == SOURCE_HASH,
+                        'Double Cut runtime/config verification failed: ' + str(runtime))
+            else:
+                require(current_active is None and not target.exists() and
+                        SECTION not in api('/printer/objects/list')['objects'],
+                        'Cutter extension still loaded')
+            print('PASS: Double Cut ' + ('installed and enabled' if install else 'uninstalled; stock cutting restored'))
+            return
+        except Exception as error:
+            last_error = str(error)
+    raise RuntimeError('Restart/verification incomplete; do not print. Backup: %s; last status: %s' % (backup, last_error))
+
+
+def main():
+    action, script_dir, backup_root = sys.argv[1:]
+    if action == 'status':
+        status_report()
+    else:
+        require(action in ('install', 'uninstall'), 'Unknown action')
+        change(action == 'install', script_dir, backup_root)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print('Double Cut: ' + str(error), file=sys.stderr)
+        sys.exit(1)
+PLUS4_CUTTER_PY
+}
+
+cutter_menu() {
+    local choice
+    while true; do
+        clear
+        echo "QiDi Plus4 - Double Cut"
+        echo
+        echo "1. Install / enable Double Cut"
+        echo "2. Uninstall / restore stock cutting"
+        echo "3. View Double Cut status"
+        echo "4. Back"
+        read -r -p "Selection [1-4]: " choice
+        case "$choice" in
+            1|2)
+                echo "This changes only the cutter extension/config and restarts Klipper."
+                if ask_yes_no "Printer idle, no queued jobs, all heaters off, filament path clear?" n; then
+                    if [ "$choice" = "1" ]; then
+                        cutter_action install || echo "Install not verified. Retain output and backups."
+                    else
+                        cutter_action uninstall || echo "Uninstall not verified. Retain output and backups."
+                    fi
+                else
+                    echo "Cancelled."
+                fi
+                ;;
+            3) cutter_action status || echo "Status unavailable." ;;
+            4|q|Q) return 0 ;;
+            *) echo "Invalid selection." ;;
+        esac
+        read -r -p "Press Enter to continue..." _
+    done
+}
+
 main_menu() {
     require_root
 
@@ -1557,16 +1888,18 @@ main_menu() {
         echo "1. Apply optimizations"
         echo "2. Undo optimizations"
         echo "3. View status"
-        echo "4. Exit"
+        echo "4. Double Cut"
+        echo "5. Exit"
         echo
 
-        read -r -p "Selection [1-4]: " choice
+        read -r -p "Selection [1-5]: " choice
 
         case "$choice" in
             1) do_apply_menu ;;
             2) do_undo_menu ;;
             3) status_report ;;
-            4|q|Q) clear; exit 0 ;;
+            4) cutter_menu ;;
+            5|q|Q) clear; exit 0 ;;
             *) echo "Invalid selection."; sleep 1 ;;
         esac
     done

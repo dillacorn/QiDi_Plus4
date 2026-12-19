@@ -14,7 +14,7 @@ My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained
 
 ### Performance and controls
 
-- **[Experimental cutter tension extension](docs/cutter-tension.md)**: optional stock QIDI Box host-side hook, disabled by default. Runtime interception confirmed; improved cutting reliability not demonstrated.
+- **[Double Cut and cutter controls](docs/cutter-tension.md)**: optional repeated stock blade cycle, install/uninstall/status in the tuning helper. Confirmed on one supervised unload; long-term reliability not established.
 
 - **[Interfaces, performance & timelapse](docs/performance-and-interfaces.md)**: stock touchscreen, Fluidd, external KlipperScreen, optional host tuning, Obico, and timelapse settings.
 
@@ -44,6 +44,6 @@ Normal `AMS MANAGED` and `AMS DIRECT` profiles cut/unload a verified loaded Box 
 
 ## Optional host tuning
 
-The [reversible Plus4 tuning script](plus4-optional-tuning.sh) provides optional controls for the stock QIDI screen stack and printer-host performance. These changes are **not required** to use the Orca profiles. See the [performance guide](docs/performance-and-interfaces.md) before applying them.
+The [reversible Plus4 tuning script](plus4-optional-tuning.sh) provides optional controls for the stock QIDI screen stack, printer-host performance, and Double Cut. These changes are **not required** to use the Orca profiles. See the [performance guide](docs/performance-and-interfaces.md) before applying them.
 
 Calibration values and stability modifications documented here describe **my setup**, not universal defaults. Changing repository files does not automatically update live Fluidd/Klipper settings or installed Orca Slicer profiles.
