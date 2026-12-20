@@ -26,6 +26,14 @@ As a safety guard, `PRINT_START` refuses an `EXTERNAL SPOOL` print when saved st
 
 Use `EXTERNAL SPOOL - TPU` for flexible filament, routed directly to the extruder without the Box. This retains the TPU-specific tuning and disables the automatic cutter.
 
+## AMS tool-change clearance and XY rehoming
+
+The existing AMS MANAGED printer profile lowers the bed 2 mm before cutting during normal layer-by-layer printing. At layer Z below 5 mm it retains the original 5 mm lift, because the existing purge macro requires current absolute Z >= 5 mm. Sequential prints retain the original 5 mm lift and Z35 purge-area clearance. The end-of-print park and unload clearance are unchanged.
+
+After a normal tool change's cut, unload, reload, purge and wipe, the head clears the purge exit at Y305, stages at X95 Y150, then runs `G28 X Y` (not Z). Positions before and after homing are logged, followed by absolute XYZ and relative extrusion mode. Orca supplies the next print XY and absolute layer Z; the bed returns to printing height without rehoming Z. Rehoming is skipped for sequential prints and above layer Z270 (10 mm below the nominal 280 mm build height).
+
+This behavior is integrated into the existing profile; there is no additional printer preset. No Fluidd changes are included. Use the matching homing override, re-slice saved projects to include the updated tool-change G-code, and observe the first color changes to check clearance and layer alignment. XY homing reestablishes the coordinate reference but does not guarantee that mechanical shifts or homing repeatability errors are resolved. The combined 2 mm lift and XY rehome still require physical validation.
+
 ## End-of-print filament policy
 
 | Profile | End of a successful print |

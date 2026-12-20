@@ -247,6 +247,57 @@ class FilamentLifecycle(unittest.TestCase):
         for path in (ROOT/'Orca_Slicer/filament').glob('*.json'):
             self.assertTrue(all(not v.strip() for v in json.loads(path.read_text())['filament_start_gcode']))
 
+    def test_ams_toolchange_lift_guards(self):
+        path=ROOT/'Orca_Slicer/printer/Qidi Plus4 0.4 nozzle - AMS MANAGED.json'
+        change=json.loads(path.read_text())['change_filament_gcode']
+        lift=change.split('; (MOVE_TO_TRASH SKIP_Z35 requires absolute Z >= 5) or for sequential prints.\n',1)[1].split('M400\n\nCUT_FILAMENT',1)[0]
+        converted=re.sub(r'\{(if|elsif|else|endif)([^}]*?)\}',lambda m:'{% '+('elif' if m[1]=='elsif' else m[1])+m[2]+' %}',lift)
+        tpl=Environment(undefined=StrictUndefined).from_string(converted)
+        for sequence,z,expected in [('by layer',0.2,5),('by layer',2.8,5),
+                                    ('by layer',4.99,5),('by layer',5,2),
+                                    ('by layer',46.4,2),('by layer',270,2),
+                                    ('by object',46.4,5)]:
+            with self.subTest(sequence=sequence,z=z):
+                self.assertEqual(tpl.render(print_sequence=sequence,layer_z=z).strip(),
+                                 f'_SAFE_Z_LIFT LIFT={expected} SPEED=900')
+        # The existing purge macro rejects physical Z below 5 mm; preserve its
+        # guard instead of lowering the minimum or bypassing it.
+        p=fixture()
+        p['gcode_move']['position']['z']=2.2
+        with self.assertRaises(ValueError):
+            render('MOVE_TO_TRASH',p,SKIP_Z35=1)
+        p['gcode_move']['position']['z']=5.2
+        self.assertIn('_MOVE_TO_TRASH_AFTER_HOME SKIP_Z35=1',render('MOVE_TO_TRASH',p,SKIP_Z35=1))
+
+    def test_ams_xy_rehome_guard_and_order(self):
+        for path in (ROOT/'Orca_Slicer/printer').glob('*.json'):
+            profile=json.loads(path.read_text())
+            change=profile.get('change_filament_gcode','')
+            self.assertNotIn('PLUS4_XY_REHOME_BEGIN',profile['machine_start_gcode'])
+            self.assertNotIn('PLUS4_XY_REHOME_BEGIN',profile['machine_end_gcode'])
+            if 'AMS MANAGED' not in path.name:
+                self.assertNotIn('PLUS4_XY_REHOME_BEGIN',change)
+                continue
+            prefix,guard=change.split('{if print_sequence != "by object"}',1)
+            guarded,suffix=guard.split('DISABLE_FILAMENT_WIDTH_SENSOR',1)
+            self.assertIn('_SAFE_Z_LIFT LIFT=2 SPEED=900',prefix)
+            self.assertIn('CUT_FILAMENT T=[previous_extruder]',prefix)
+            self.assertTrue(prefix.rstrip().endswith('G1 Y305 F9000\nM400'))
+            self.assertIn('TOOL_CHANGE_END',prefix)
+            self.assertNotIn('G28',prefix)
+            self.assertNotIn('G28',suffix)
+            # Emulate only the Orca conditionals surrounding the inserted block.
+            source='{if print_sequence != "by object"}'+guarded
+            converted=re.sub(r'\{(if|endif)([^}]*?)\}',r'{% \1\2 %}',source)
+            tpl=Environment(undefined=StrictUndefined).from_string(converted)
+            for sequence,z,expected in [('by layer',46.4,True),('by layer',270,True),
+                                        ('by layer',270.2,False),('by object',46.4,False)]:
+                emitted=tpl.render(print_sequence=sequence,layer_z=z)
+                commands=[line for line in emitted.splitlines() if line and not line.startswith(';')]
+                self.assertEqual(commands,[
+                    'G1 X95 Y150 F6000','M400','GET_POSITION','G28 X Y',
+                    'M400','GET_POSITION','G90','M83'] if expected else [])
+
     def test_profiles_and_shutdown(self):
         files=list((ROOT/'Orca_Slicer/printer').glob('*.json'))
         self.assertEqual(len(files),4)
