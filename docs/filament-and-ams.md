@@ -26,13 +26,13 @@ As a safety guard, `PRINT_START` refuses an `EXTERNAL SPOOL` print when saved st
 
 Use `EXTERNAL SPOOL - TPU` for flexible filament, routed directly to the extruder without the Box. This retains the TPU-specific tuning and disables the automatic cutter.
 
-## AMS tool-change clearance and XY rehoming
+## AMS tool-change clearance
 
 The existing AMS MANAGED printer profile lowers the bed 2 mm before cutting during normal layer-by-layer printing. At layer Z below 5 mm it retains the original 5 mm lift, because the existing purge macro requires current absolute Z >= 5 mm. Sequential prints retain the original 5 mm lift and Z35 purge-area clearance. The end-of-print park and unload clearance are unchanged.
 
-After a normal tool change's cut, unload, reload, purge and wipe, the head clears the purge exit at Y305, stages at X95 Y150, then runs `G28 X Y` (not Z). Positions before and after homing are logged, followed by absolute XYZ and relative extrusion mode. Orca supplies the next print XY and absolute layer Z; the bed returns to printing height without rehoming Z. Rehoming is skipped for sequential prints and above layer Z270 (10 mm below the nominal 280 mm build height).
+After cutting, unloading, reloading, purging and wiping, the toolhead clears the purge exit at Y305. Orca supplies the next print XY and absolute layer Z. No routine X/Y or Z homing is added during tool changes; startup and manual/recovery homing safeguards remain unchanged. The attempted mid-print XY rehome was removed after a test showed banding in the color-change region. Repeated sensorless homing may change the coordinate reference slightly; the precise cause of the banding has not been isolated. A prime tower can help stabilize extrusion following filament changes, but is not a correction for lost XY position.
 
-This behavior is integrated into the existing profile; there is no additional printer preset. No Fluidd changes are included. Use the matching homing override, re-slice saved projects to include the updated tool-change G-code, and observe the first color changes to check clearance and layer alignment. XY homing reestablishes the coordinate reference but does not guarantee that mechanical shifts or homing repeatability errors are resolved. The combined 2 mm lift and XY rehome still require physical validation.
+No Fluidd changes or additional printer presets are required. Re-slice saved projects with the updated profile and observe the first color changes. The revised 2 mm lift and removal of rehoming still need physical print validation.
 
 ## End-of-print filament policy
 

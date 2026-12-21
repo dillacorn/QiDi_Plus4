@@ -269,34 +269,31 @@ class FilamentLifecycle(unittest.TestCase):
         p['gcode_move']['position']['z']=5.2
         self.assertIn('_MOVE_TO_TRASH_AFTER_HOME SKIP_Z35=1',render('MOVE_TO_TRASH',p,SKIP_Z35=1))
 
-    def test_ams_xy_rehome_guard_and_order(self):
+    def test_ams_toolchange_preserves_homed_axes(self):
         for path in (ROOT/'Orca_Slicer/printer').glob('*.json'):
             profile=json.loads(path.read_text())
             change=profile.get('change_filament_gcode','')
-            self.assertNotIn('PLUS4_XY_REHOME_BEGIN',profile['machine_start_gcode'])
-            self.assertNotIn('PLUS4_XY_REHOME_BEGIN',profile['machine_end_gcode'])
-            if 'AMS MANAGED' not in path.name:
-                self.assertNotIn('PLUS4_XY_REHOME_BEGIN',change)
-                continue
-            prefix,guard=change.split('{if print_sequence != "by object"}',1)
-            guarded,suffix=guard.split('DISABLE_FILAMENT_WIDTH_SENSOR',1)
-            self.assertIn('_SAFE_Z_LIFT LIFT=2 SPEED=900',prefix)
-            self.assertIn('CUT_FILAMENT T=[previous_extruder]',prefix)
-            self.assertTrue(prefix.rstrip().endswith('G1 Y305 F9000\nM400'))
-            self.assertIn('TOOL_CHANGE_END',prefix)
-            self.assertNotIn('G28',prefix)
-            self.assertNotIn('G28',suffix)
-            # Emulate only the Orca conditionals surrounding the inserted block.
-            source='{if print_sequence != "by object"}'+guarded
-            converted=re.sub(r'\{(if|endif)([^}]*?)\}',r'{% \1\2 %}',source)
-            tpl=Environment(undefined=StrictUndefined).from_string(converted)
-            for sequence,z,expected in [('by layer',46.4,True),('by layer',270,True),
-                                        ('by layer',270.2,False),('by object',46.4,False)]:
-                emitted=tpl.render(print_sequence=sequence,layer_z=z)
-                commands=[line for line in emitted.splitlines() if line and not line.startswith(';')]
-                self.assertEqual(commands,[
-                    'G1 X95 Y150 F6000','M400','GET_POSITION','G28 X Y',
-                    'M400','GET_POSITION','G90','M83'] if expected else [])
+            # No direct rehome, coordinate reset, or added homing helper in a
+            # routine tool change. Startup and manual/recovery remain intact.
+            self.assertNotRegex(change,r'(?mi)^\s*(?:G28|_CG28|_CXY28|SET_KINEMATIC_POSITION)\b')
+            self.assertNotIn('XY_REHOME',change)
+            if 'AMS MANAGED' in path.name:
+                self.assertIn('_SAFE_Z_LIFT LIFT=2 SPEED=900',change)
+                self.assertIn('CUT_FILAMENT T=[previous_extruder]',change)
+                self.assertIn('MOVE_TO_TRASH SKIP_Z35=1',change)
+                self.assertIn('TOOL_CHANGE_END\nM400\n\nG90\nG1 Y305 F9000\nM400\n\nDISABLE_FILAMENT_WIDTH_SENSOR',change)
+        p=fixture()
+        # MOVE_TO_TRASH calls _CG28, but homed axes must be preserved.
+        self.assertNotRegex(render('_CG28',p),r'(?m)^\s*G28\b')
+        self.assertNotRegex(render('_CXY28',p),r'(?m)^\s*G28\b')
+        p['toolhead']['homed_axes']='z'
+        self.assertRegex(render('_CG28',p),r'(?m)^\s*G28\s*$')
+        self.assertIn('G28 X',render('_CXY28',p))
+        with self.assertRaises(ValueError):
+            render('MOVE_TO_TRASH',p,SKIP_Z35=1)
+        p['toolhead']['homed_axes']='xy'
+        self.assertIn('G28 Z',render('_CG28',p))
+        self.assertNotRegex(render('_CXY28',p),r'(?m)^\s*G28\b')
 
     def test_profiles_and_shutdown(self):
         files=list((ROOT/'Orca_Slicer/printer').glob('*.json'))
