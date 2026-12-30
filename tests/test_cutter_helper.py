@@ -72,7 +72,8 @@ class CutterHelper(unittest.TestCase):
         if names == ('plus4_cutter_tension',):
             return {'plus4_cutter_tension': {
                 'busy': self.busy, 'stroke_busy': self.busy, 'enabled': self.feeder, 'compatible': True,
-                'stroke_compatible': True,
+                'stroke_compatible': True, 'retry_busy': False,
+                'retry_compatible': self.target.exists() and self.target.read_bytes() == self.source,
                 'stroke_enabled': self.active.get('repeat_blade') == 'true' if self.active else False,
                 'stroke_last': 'not run'}}
         if names == ('extruder', 'heater_bed'):
@@ -274,8 +275,33 @@ class CutterHelper(unittest.TestCase):
         for new, prior in zip(versions[-1],versions[1]):
             text=text.replace(new,prior,1)
         data=text.encode()
-        self.assertEqual(self.ns['recut_macro_for'](data,True),
-                         data.replace(b'variable_end_unload_retry: 0',b'variable_end_unload_retry: 1',1))
+        self.assertEqual(self.ns['recut_macro_for'](data,True), self.macro.read_bytes())
+        self.assertEqual(self.ns['recut_macro_for'](data,False),
+                         data.replace(b'variable_end_unload_retry: 1',b'variable_end_unload_retry: 0',1))
+
+    def test_upgrade_current_installed_recut_preserves_configuration(self):
+        self.recut_fixture()
+        newest = self.macro.read_bytes()
+        versions=json.loads(gzip.decompress(base64.b64decode(self.ns['RECUT_REGIONS'])))
+        old_macro = self.macro.read_text()
+        for new, prior in zip(versions[-1],versions[-2]):
+            old_macro=old_macro.replace(new,prior,1)
+        self.macro.write_text(old_macro)
+        # A prior hash is supported only when its exact bytes match.
+        older=b'fixture for recognized prior extension'
+        self.ns['KNOWN_HASHES'].add(hashlib.sha256(older).hexdigest())
+        self.target.write_bytes(older)
+        self.config.write_bytes(self.config.read_bytes().replace(b'#*# <',b'[plus4_cutter_tension]\nenable: false\nrepeat_blade: true\n\n#*# <'))
+        self.active={'enable':'false','repeat_blade':'true'}
+        before=self.config.read_bytes()
+        self.recut_change(True)
+        self.assertEqual(self.config.read_bytes(),before)
+        self.assertEqual(self.target.read_bytes(),self.source)
+        self.assertEqual(self.macro.read_bytes(),newest)
+        self.assertEqual(self.restarts,1)
+
+    def test_standalone_source_is_self_contained(self):
+        self.assertEqual(self.ns['read_source'](self.root),self.source)
 
     def test_known_config_preserves_comments_refuses_unknown_options(self):
         original = b'[plus4_cutter_tension]\n# keep this\nenable: false\nrepeat_blade: false\n\n[printer]\n'

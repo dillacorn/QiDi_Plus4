@@ -1,6 +1,6 @@
 # Optional QIDI Box cutter controls
 
-**Double Cut repeats the stock blade motion; long-term cutting reliability is not established.** The options are off by default until explicitly selected. This optional host-side
+**Double Cut repeats the stock blade motion; long-term cutting reliability is not established.** Double Cut and feeder hold are off by default until explicitly selected. The separate Cut / Unload Retry uses the matching macro default when the compatible shared extension is installed. This optional host-side
 Klipper extra does not flash an MCU or modify the stock compiled modules.
 Existing OrcaSlicer AMS MANAGED G-code and the original CUT_FILAMENT command
 remain unchanged. Only the verified one-Box/four-slot firmware build is
@@ -83,12 +83,10 @@ Run the existing `plus4-optional-tuning.sh` on the printer and select
 backs up the live files, sets `repeat_blade: true` and `enable: false`,
 restarts the Klipper service (not merely the configuration), and verifies
 runtime activation. It refuses printing, heating, paused or queued jobs,
-and unresolved AMS recovery. Disable/uninstall disables the repeated blade cycle while retaining the shared extension if End-of-Print Recut is enabled. Otherwise it removes only the recognized cutter extension and its known configuration section, then verifies stock behavior is restored. Both actions preserve printer calibration and other settings.
+and unresolved AMS recovery. Disable/uninstall disables the repeated blade cycle while retaining the shared extension if Cut / Unload Retry is enabled. Otherwise it removes only the recognized cutter extension and its known configuration section, then verifies stock behavior is restored. Both actions preserve printer calibration and other settings.
 Status is read-only; neither routine initiates filament motion or heating.
 An existing feeder-hold configuration must be disabled separately first.
-A standalone helper fetches the matching source from the public repository
-and checks its SHA-256 before installing; a repository checkout uses its
-adjacent source. No Fluidd enable/disable commands are required for normal use.
+The standalone helper embeds the matching source and checks its SHA-256 before installing; a repository checkout uses its adjacent source. The separate Cut / Unload Retry menu upgrades the shared extension, without changing Double Cut settings. No Fluidd enable/disable commands are required for normal use.
 
 ## Manual installation (review/testing only)
 

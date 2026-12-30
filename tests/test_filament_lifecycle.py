@@ -207,6 +207,31 @@ class FilamentLifecycle(unittest.TestCase):
         p['plus4_cutter_tension']={'compatible':True,'busy':False,'stroke_busy':False}
         return p
 
+    def test_unified_end_owns_one_retry_and_final_retreat(self):
+        p = self.recut_fixture()
+        saved(p).update(slot3=2, slot_sync='slot3', retry_step=None, load_retry_num=0)
+        p['plus4_cutter_tension']['retry_compatible'] = True
+        args=dict(SOURCE='AMS_MANAGED', SLOT='slot3', TOOL=3, MAX_LAYER_Z=12)
+        out=render('_PLUS_END_UNLOAD',p,**args)
+        self.assertIn('PLUS_END_UNLOAD SLOT=slot3 TOOL=3',out)
+        self.assertNotIn('EXTRUDER_UNLOAD SLOT=',out)
+        self.assertIn('ATTEMPT=1',out)
+        self.assertNotIn('ATTEMPT=0',out)
+        p=self.recut_fixture()
+        out=render('_PLUS_END_UNLOAD_CHECK',p,**args,ATTEMPT=1)
+        self.assertIn('G1 Y290 F12000',out)
+        self.assertIn('G1 X90 Y290 F12000',out)
+        self.assertLess(out.index('TURN_OFF_HEATERS'),out.index('G1 Y290'))
+        self.assertNotIn('_PLUS_END_RECUT',out)
+        self.assertNotIn('SAVE_VARIABLE',out)
+        for mutate in (lambda q:q['toolhead'].update(homed_axes='xy'),
+                       lambda q:q['gcode_move']['position'].update(y=323),
+                       lambda q:q['gcode_move']['gcode_position'].update(z=15),
+                       lambda q:q['toolhead']['axis_maximum'].update(y=323),
+                       lambda q:q['pause_resume'].update(is_paused=True)):
+            q=copy.deepcopy(p); mutate(q)
+            self.assertNotIn('G1 Y290',render('_PLUS_END_UNLOAD_CHECK',q,**args,ATTEMPT=1))
+
     def test_end_recut_default_enabled(self):
         self.assertRegex(CFG, r"(?m)^variable_end_unload_retry: 1$")
 
