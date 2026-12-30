@@ -15,6 +15,7 @@ My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained
 ### Performance and controls
 
 - **[Double Cut and cutter controls](docs/cutter-tension.md)**: optional repeated stock blade cycle, install/uninstall/status in the tuning helper. Confirmed on one supervised unload; long-term reliability not established.
+- **[Cut / Unload Retry](docs/filament-and-ams.md#guarded-cut--unload-retry)**: one additional stock cut/unload after the known, sensor-corroborated Box failure, during a tool change or at print end. Requires the compatible cutter extension; enabled by default with persistent installer controls. Physical retry recovery is not yet confirmed.
 
 - **[Interfaces, performance & timelapse](docs/performance-and-interfaces.md)**: stock touchscreen, Fluidd, external KlipperScreen, optional host tuning, Obico, and timelapse settings.
 
@@ -44,6 +45,6 @@ Normal `AMS MANAGED` and `AMS DIRECT` profiles cut/unload a verified loaded Box 
 
 ## Optional host tuning
 
-The [reversible Plus4 tuning script](plus4-optional-tuning.sh) provides optional controls for the stock QIDI screen stack, printer-host performance, Double Cut, and [End-of-Print Recut](docs/filament-and-ams.md#guarded-end-of-print-recut). Select the separate End-of-Print Recut menu to install/enable, disable persistently, or view status; the matching macros enable retry by default. These changes are **not required** to use the Orca profiles. See the [performance guide](docs/performance-and-interfaces.md) before applying them.
+The [reversible Plus4 tuning script](plus4-optional-tuning.sh) provides optional controls for the stock QIDI screen stack, printer-host performance, Double Cut, and [Cut / Unload Retry](docs/filament-and-ams.md#guarded-cut--unload-retry). Select option 5 to install/upgrade and enable both retry contexts, disable persistently, or view status. The matching macros enable retry by default; Double Cut remains independent. These changes are **not required** to use the Orca profiles. See the [performance guide](docs/performance-and-interfaces.md) before applying them.
 
 Calibration values and stability modifications documented here describe **my setup**, not universal defaults. Changing repository files does not automatically update live Fluidd/Klipper settings or installed Orca Slicer profiles.

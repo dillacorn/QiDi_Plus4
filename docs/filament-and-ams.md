@@ -43,19 +43,81 @@ No Fluidd changes or additional printer presets are required. Re-slice saved pro
 | `EXTERNAL SPOOL` | Cut only; never drive an AMS feeder. Manually withdraw upstream filament. |
 | `EXTERNAL SPOOL - TPU` | Retain filament; no automatic cutter or unload. |
 
-The normal profiles also skip automatic cutting for TPU or insufficient clearance. Never preheat the chamber with retained filament in the PTFE path. Automatic actions require the current print's recorded source, an active unpaused print, a ready hotend, verified park and travel limits, unshifted stock cutter geometry and the matching `_QIDI_FAIL_CLOSED` error handler. For a tracked Box slot, the final logical tool must map to the actual loaded slot; the stock `CUT_FILAMENT T=...` command receives that tool explicitly, as it does during routine tool changes. Legacy or direct-feed files without a final tool parameter may use a unique matching tool-to-slot mapping. An ambiguous mapping, sensor disagreement, busy Box, insufficient clearance or unresolved retry prevents automatic action. One guarded end-of-print recut is enabled by default on supported firmware. No motor current changes or forceful retraction are added.
+The normal profiles also skip automatic cutting for TPU or insufficient clearance. Never preheat the chamber with retained filament in the PTFE path. Automatic actions require the current print's recorded source, an active unpaused print, a ready hotend, verified park and travel limits, unshifted stock cutter geometry and the matching `_QIDI_FAIL_CLOSED` error handler. For a tracked Box slot, the final logical tool must map to the actual loaded slot; the stock `CUT_FILAMENT T=...` command receives that tool explicitly, as it does during routine tool changes. Legacy or direct-feed files without a final tool parameter may use a unique matching tool-to-slot mapping. An ambiguous mapping, sensor disagreement, busy Box, insufficient clearance or unresolved retry prevents automatic action. One guarded cut/unload retry is enabled by default with the compatible extension, for both tracked mid-print AMS tool changes and print completion. No motor current changes or forceful retraction are added.
 
 A successful unload is verified using fresh Box state; a corroborated historical loaded-slot record is cleared. After stock manual recovery, startup can also clear the specific observed `QDE_004_009_<slot>` retry with a positive multiple of 1000 (observed 1000 and 2000) only if the saved slot states are all normal, the synchronized slot is empty and the last-loaded slot is empty or matches the retry slot, no tool change is pending, the Box is idle and both path sensors plus the Hall reading agree. The Hall reading can be inactive and is corroboration only. Unknown errors, missing evidence or an occupied path remain blocked. Recover actual faults with the stock Box controls; never resume a finished model.
 
 If a known stock unload failure returns with the completed model's SD stream still active and unpaused, the finish sequence reports an explicit unload error and performs normal heater shutdown/exhaust, preserving the Box retry state and letting the stream reach EOF naturally. A paused, aborted or otherwise unverified stream remains an error; the macros never force print history to complete or resume it. The exact stock firmware response to a real mechanical failure is still hardware-dependent.
 
-### Guarded end-of-print recut
+### Guarded cut / unload retry
 
-The `PRINT_END` variable `end_unload_retry` defaults to 1; the retry still requires the compatible cutter extra, matching firmware and all safety guards. Supervise initial validation. On the verified one-Box/four-slot firmware, the end-of-print unload check can request **one** additional stock `CUT_FILAMENT` invocation and, after a fresh post-cut guard, one additional native `EXTRUDER_UNLOAD` call. The stock unload handler includes its own shake/retraction recovery; the new branch waits for the original handler to return the known `QDE_004_009_<slot>` failure while the completed model's stream is still active and unpaused. It does not intercept, suppress or resume a stock pause, change firmware state, or retry an exception.
+**Cut / Unload Retry** is separate from **Double Cut**. The default-enabled
+`PRINT_END.end_unload_retry` variable controls both a tracked AMS MANAGED
+tool change and an AMS MANAGED/AMS DIRECT end-of-print unload. A compatible
+cutter extra is required. There are no changes to Orca's tool-change or
+finish G-code: the extension recognizes the existing explicit
+`CUT_FILAMENT T=...` followed by the matching native unload mux handler.
+The first native unload retains its stock shake and other recovery actions.
 
-The retry requires the same mapped tool and failed slot, the verified cutter extension compatibility flag, an idle Box and clear travel/park geometry, sufficient hotend temperature and Z clearance, plus agreement that the rear hub, extruder endstop and Hall sensor still indicate filament. A recheck after the stock recut rejects changed or ambiguous slot/sensor state. If the path is already clear, the normal success check verifies it instead of pulling again. The second unload always returns to the original verification with retries disabled; unknown or unsafe states shut down the heaters and preserve firmware recovery information. Existing optional blade/feeder settings are not changed (an enabled Double Cut can still repeat a stock blade cycle within a cutter invocation). Ordinary tool changes, no-Box/external cutter-only, TPU and legacy KEEP flows are unchanged.
+On the pinned one-Box/four-slot firmware, the exact native
+`QDE_004_009_<slot>` failure stores the retry code and failed slot state
+before calling the literal `PAUSE` script, and disables the feeder after that
+call. The extension temporarily defers only that specific, corroborated
+pause, waits for the native unload to return and the queued moves to finish,
+and then rechecks context and sensors before requesting **one** additional
+stock cut and, if still occupied, **one** additional native unload. Other
+pauses, cancellations, exceptions, ambiguous state, manual unloads, and
+unsupported firmware are not intercepted. A normal successful unload adds
+no extra cutter or feeder operation.
 
-To disable for the current Klipper session, use `SET_GCODE_VARIABLE MACRO=PRINT_END VARIABLE=end_unload_retry VALUE=0`. For persistent control, run `plus4-optional-tuning.sh` on the printer and select **End-of-Print Recut**. Install/enable updates only recognized macro regions and installs the shared cutter prerequisite if missing, without enabling Double Cut or feeder hold. Disable persists the setting without removing the shared extension. Status is read-only. Changes back up affected files, require an idle printer with no queued job or active heaters, and verify Klipper after restart. Alternatively, set `variable_end_unload_retry: 0` in the live PRINT_END macro and restart Klipper while idle. The matching repository configuration otherwise enables it on each restart. A first failure that pauses the stream, changes slot identity, or disagrees with the sensors is intentionally not retried. Offline regression tests do not establish that a real failed cut reaches this branch, that the stock recut succeeds, or that a particular hardware failure is safe to retry. A cutter command or returned status does not establish that the blade severed the filament. The optional cutter-tension extension remains disabled by default.
+Retry requires the same logical tool, loaded/failed slot, print and layer,
+active unpaused SD stream, positive matching firmware retry counter,
+idle Box, both path endstops and Hall evidence of filament, hotend extrusion
+permission, unshifted XY coordinates, known homing/limits, and safe park and
+Z clearance. A tool-change retry requires a recent matching original cut
+in the current stock tool-change flow; it never rehomes or reduces the
+already established Z clearance. A changed or cancelled stream fails closed.
+If the stock recut or second unload returns a fully clear path with normal
+slot states, the same-slot historical retry code can be reconciled only
+after the owned recovery has observed the original occupied failure and
+then corroborated the cleared path. No other retry code or slot is cleared.
+
+- **Tool change:** a verified recovered unload allows the existing slicer
+  sequence to load the next tool. A second known failure retains the stock
+  pause, or requests it if the native handler did not; an unverified fault
+  stops the stream rather than loading the next filament. No automatic
+  resume or bypass of the stock recovery state is performed.
+- **Print completion:** a known final unload failure returns to the finish
+  macro without a third retry. With verified homing, park, unshifted XY and
+  model clearance, the macro withdraws from the rear push bar to X90 Y290
+  at the existing Z, and shuts down heat while preserving the unresolved
+  Box marker. An unsafe or unknown position does not receive automatic
+  retreat. Do not resume a completed model. Legacy compatible extensions
+  retain the older guarded end-only retry when the new unload hook is absent.
+- The independent Double Cut setting can still repeat a stock blade cycle
+  within each cutter invocation. Cut-only external spool, TPU, and legacy
+  KEEP flows remain unchanged.
+
+Run `plus4-optional-tuning.sh` on the printer and select **5. Cut / Unload
+Retry**, then **1. Install / enable tool-change and print-end retry**. The
+installer upgrades recognized earlier macro regions and cutter sources,
+preserves existing calibration and Double Cut settings, backs up changed
+files, requires an idle printer with no queued jobs or heater activity,
+and verifies the new Klipper process and unload-hook compatibility.
+The standalone script includes the exact verified Python source, so no
+separate source download is needed. Option 2 persistently disables both
+retry contexts without removing the shared extra; option 3 is read-only
+and reports compatibility and the last retry result. For a session-only
+disable, use `SET_GCODE_VARIABLE MACRO=PRINT_END VARIABLE=end_unload_retry VALUE=0`.
+No profile changes are required for the existing compatible slicer workflow.
+
+The native failure notification may still appear even if recovery succeeds.
+Initial validation must be supervised: offline sequence simulations test
+native-call ordering, exact pause deferral, retry limits, cancellation,
+unverified states, normal unloads and final retreat guards, but do not prove
+that the physical cutter or an actual failed unload will recover. Do not
+print if installation or compatibility verification fails. Recover actual
+unresolved failures through stock Box controls.
 
 ### Migration
 
