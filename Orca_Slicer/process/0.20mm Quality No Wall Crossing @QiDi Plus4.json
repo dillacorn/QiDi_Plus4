@@ -58,6 +58,7 @@
     "small_perimeter_threshold": "0",
     "sparse_infill_acceleration": "8800",
     "sparse_infill_line_width": "104%",
+    "sparse_infill_pattern": "gyroid",
     "sparse_infill_speed": "250",
     "staggered_inner_seams": "1",
     "support_base_pattern": "rectilinear",
