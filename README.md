@@ -44,6 +44,6 @@ Normal `AMS MANAGED` and `AMS DIRECT` profiles cut/unload a verified loaded Box 
 
 ## Optional host tuning
 
-The [reversible Plus4 tuning script](plus4-optional-tuning.sh) provides optional controls for the stock QIDI screen stack, printer-host performance, and Double Cut. These changes are **not required** to use the Orca profiles. See the [performance guide](docs/performance-and-interfaces.md) before applying them.
+The [reversible Plus4 tuning script](plus4-optional-tuning.sh) provides optional controls for the stock QIDI screen stack, printer-host performance, Double Cut, and [End-of-Print Recut](docs/filament-and-ams.md#guarded-end-of-print-recut). Select the separate End-of-Print Recut menu to install/enable, disable persistently, or view status; the matching macros enable retry by default. These changes are **not required** to use the Orca profiles. See the [performance guide](docs/performance-and-interfaces.md) before applying them.
 
 Calibration values and stability modifications documented here describe **my setup**, not universal defaults. Changing repository files does not automatically update live Fluidd/Klipper settings or installed Orca Slicer profiles.

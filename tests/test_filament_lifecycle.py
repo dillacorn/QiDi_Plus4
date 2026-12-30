@@ -198,6 +198,104 @@ class FilamentLifecycle(unittest.TestCase):
             q=copy.deepcopy(p);mutate(q);out=render('_PLUS_END_UNLOAD_CHECK',q,SOURCE='AMS_MANAGED',SLOT='slot3')
             self.assertIn('_PLUS_END_UNLOAD_ERROR',out);self.assertNotIn('Box reports',out);self.assertNotIn('SAVE_VARIABLE',out)
 
+    def recut_fixture(self, slot=3, source='AMS_MANAGED'):
+        p=fixture(1,slot,source);park(p)
+        saved(p).update(slot_sync='slot-1', retry_step=f'QDE_004_009_{slot}',load_retry_num=1000)
+        saved(p)[f'slot{slot}']=-2
+        p['box_extras']['e_endstop_state']=1
+        p['gcode_macro PRINT_END']['end_unload_retry']=1
+        p['plus4_cutter_tension']={'compatible':True,'busy':False,'stroke_busy':False}
+        return p
+
+    def test_end_recut_default_enabled(self):
+        self.assertRegex(CFG, r"(?m)^variable_end_unload_retry: 1$")
+
+    def test_end_recut_once_only_after_stock_failure(self):
+        for source in ('AMS_MANAGED','AMS_DIRECT'):
+            for i in range(4):
+                with self.subTest(source=source,slot=i):
+                    p=self.recut_fixture(i,source)
+                    args=dict(SOURCE=source,SLOT=f'slot{i}',TOOL=i,MAX_LAYER_Z=12)
+                    check=render('_PLUS_END_UNLOAD_CHECK',p,**args,ATTEMPT=0)
+                    self.assertIn(f'_PLUS_END_RECUT SOURCE={source} SLOT=slot{i} TOOL={i} MAX_LAYER_Z=12.0 STAGE=0',check)
+                    self.assertNotIn('TURN_OFF_HEATERS',check)
+                    first=render('_PLUS_END_RECUT',p,**args,STAGE=0)
+                    self.assertEqual(first.count(f'CUT_FILAMENT T={i}'),1)
+                    self.assertNotIn('EXTRUDER_UNLOAD',first)
+                    self.assertLess(first.index('G1 Y290'),first.index('CUT_FILAMENT'))
+                    self.assertLess(first.index('CUT_FILAMENT'),first.index('MOVE_TO_TRASH SKIP_Z35=1'))
+                    self.assertIn('STAGE=1',first)
+                    self.assertNotIn('SAVE_VARIABLE',first)
+                    second=render('_PLUS_END_RECUT',p,**args,STAGE=1)
+                    self.assertNotIn('CUT_FILAMENT',second)
+                    self.assertEqual(second.count(f'EXTRUDER_UNLOAD SLOT=slot{i}'),1)
+                    self.assertIn('ATTEMPT=1',second);self.assertNotIn('SAVE_VARIABLE',second)
+                    failed=render('_PLUS_END_UNLOAD_CHECK',p,**args,ATTEMPT=1)
+                    self.assertNotIn('_PLUS_END_RECUT',failed);self.assertIn('TURN_OFF_HEATERS',failed)
+                    p['gcode_macro PRINT_END']['end_unload_retry']=0
+                    self.assertNotIn('_PLUS_END_RECUT',render('_PLUS_END_UNLOAD_CHECK',p,**args,ATTEMPT=0))
+
+    def test_end_recut_refuses_unverified_state(self):
+        mutations=[
+            lambda p:p.pop('plus4_cutter_tension'),
+            lambda p:p['plus4_cutter_tension'].update(compatible=False),
+            lambda p:p['plus4_cutter_tension'].update(busy=True),
+            lambda p:p['plus4_cutter_tension'].update(stroke_busy=True),
+            lambda p:p['gcode_macro PRINT_END'].update(end_unload_retry=0),
+            lambda p:p['gcode_macro PRINT_END'].update(filament_source='AUTO'),
+            lambda p:p['print_stats'].update(state='error'),
+            lambda p:p['print_stats']['info'].update(current_layer=59),
+            lambda p:p['virtual_sdcard'].update(is_active=False),
+            lambda p:p['pause_resume'].update(is_paused=True),
+            lambda p:p['extruder'].update(can_extrude=False),
+            lambda p:p['toolhead'].update(homed_axes='xy'),
+            lambda p:p['toolhead']['axis_maximum'].update(x=303),
+            lambda p:p['toolhead']['axis_maximum'].update(z=160),
+            lambda p:p['gcode_move']['position'].update(x=96),
+            lambda p:p['gcode_move']['gcode_position'].update(z=15),
+            lambda p:p['box_extras'].update(b_endstop_state=1),
+            lambda p:p['box_extras'].update(e_endstop_state=0),
+            lambda p:p['box_extras'].update(box_button_state=1),
+            lambda p:p['hall_filament_width_sensor'].update(Diameter=0),
+            lambda p:p['box_stepper slot3'].update(runout_button=1),
+            lambda p:saved(p).update(box_count=2),
+            lambda p:saved(p).update(slot0=2),
+            lambda p:saved(p).update(last_load_slot='slot2'),
+            lambda p:saved(p).update(slot_sync='slot2'),
+            lambda p:saved(p).update(load_retry_num=0),
+            lambda p:saved(p).update(retry_step='QDE_004_009_2'),
+            lambda p:saved(p).update(value_t3='slot2'),
+            lambda p:saved(p).update(is_tool_change=1),
+            lambda p:p['configfile']['config']['virtual_sdcard'].update(on_error_gcode='CANCEL_PRINT'),
+        ]
+        args=dict(SOURCE='AMS_MANAGED',SLOT='slot3',TOOL=3,MAX_LAYER_Z=12)
+        for i,mutation in enumerate(mutations):
+            for stage in (0,1):
+                with self.subTest(case=i,stage=stage):
+                    p=self.recut_fixture();mutation(p)
+                    out=render('_PLUS_END_RECUT',p,**args,STAGE=stage)
+                    self.assertNotIn('CUT_FILAMENT',out);self.assertNotIn('EXTRUDER_UNLOAD',out)
+                    self.assertNotIn('SAVE_VARIABLE',out);self.assertIn('TURN_OFF_HEATERS',out);self.assertNotRegex(out,r'(?m)^\s*G1 ')
+        for stage in (-1,2):
+            self.assertNotIn('CUT_FILAMENT',render('_PLUS_END_RECUT',self.recut_fixture(),**args,STAGE=stage))
+        p=self.recut_fixture()
+        saved(p).update(slot3=2,retry_step=None)
+        self.assertNotIn('CUT_FILAMENT',render('_PLUS_END_RECUT',p,**args,STAGE=0))
+        self.assertIn('EXTRUDER_UNLOAD SLOT=slot3',render('_PLUS_END_RECUT',p,**args,STAGE=1))
+
+    def test_end_recut_success_uses_existing_unload_verification(self):
+        p=self.recut_fixture()
+        args=dict(SOURCE='AMS_MANAGED',SLOT='slot3',TOOL=3,MAX_LAYER_Z=12)
+        saved(p).update(slot3=1,last_load_slot='slot-1',retry_step=None)
+        p['box_extras'].update(b_endstop_state=1,e_endstop_state=0)
+        p['hall_filament_width_sensor']['Diameter']=.05
+        out=render('_PLUS_END_UNLOAD_CHECK',p,**args,ATTEMPT=1)
+        self.assertIn('Box reports slot3 unloaded',out)
+        self.assertNotIn('_PLUS_END_RECUT',out)
+        # Never send a second unload if the post-cut path is already clear.
+        out=render('_PLUS_END_RECUT',p,**args,STAGE=1)
+        self.assertNotIn('EXTRUDER_UNLOAD',out);self.assertIn('ATTEMPT=1',out)
+
     def test_managed_start_always_flushes_and_checks_before_motion(self):
         for slot in (None,3):
             p=fixture(1,slot)

@@ -1,4 +1,8 @@
+import base64
 import contextlib
+import gzip
+import json
+import re
 import hashlib
 import io
 from pathlib import Path
@@ -23,6 +27,9 @@ class CutterHelper(unittest.TestCase):
                          b'#*# <---------------------- SAVE_CONFIG ---------------------->\n'
                          b'#*# preserved calibration\n')
         self.config.write_bytes(self.original)
+        self.macro = self.root / "gcode_macro.cfg"
+        self.recut_runtime = None
+        self.recovered = False
         self.extra = self.root / 'klipper' / 'klippy' / 'extras'
         self.extra.mkdir(parents=True)
         self.target = self.extra / self.ns['SOURCE_FILE']
@@ -58,18 +65,28 @@ class CutterHelper(unittest.TestCase):
         raise AssertionError(path)
 
     def query(self, *names):
+        if names == ('gcode_macro PRINT_END',):
+            return {'gcode_macro PRINT_END': {'end_unload_retry': self.recut_runtime} if self.recut_runtime is not None else {}}
+        if names == ('hall_filament_width_sensor',):
+            return {'hall_filament_width_sensor': {'Diameter': .05}}
         if names == ('plus4_cutter_tension',):
             return {'plus4_cutter_tension': {
-                'busy': self.busy, 'stroke_busy': self.busy, 'enabled': self.feeder,
+                'busy': self.busy, 'stroke_busy': self.busy, 'enabled': self.feeder, 'compatible': True,
                 'stroke_compatible': True,
                 'stroke_enabled': self.active.get('repeat_blade') == 'true' if self.active else False,
                 'stroke_last': 'not run'}}
         if names == ('extruder', 'heater_bed'):
             return {name: {'target': self.heat} for name in names}
+        sv = {'is_tool_change': 0, 'retry_step': self.retry}
+        hub = {'box_button_state': 0}
+        if self.recovered:
+            sv.update(box_count=1, enable_box=1, last_load_slot='slot-1', slot_sync='slot-1',
+                      load_retry_num=1000, **{f'slot{i}': 1 for i in range(4)})
+            hub.update(b_endstop_state=1, e_endstop_state=0)
         return {'print_stats': {'state': self.print_state}, 'virtual_sdcard': {'is_active': False},
                 'pause_resume': {'is_paused': False}, 'heaters': {'available_heaters': ['extruder', 'heater_bed']},
-                'box_extras': {'box_button_state': 0},
-                'save_variables': {'variables': {'is_tool_change': 0, 'retry_step': self.retry}},
+                'box_extras': hub,
+                'save_variables': {'variables': sv},
                 'configfile': {'config': {'plus4_cutter_tension': self.active} if self.active is not None else {}}}
 
     def restart(self, args, check):
@@ -78,8 +95,11 @@ class CutterHelper(unittest.TestCase):
         self.pid += 1
         self.restarts += 1
         data = self.config.read_bytes()
-        self.active = ({'enable': 'false', 'repeat_blade': 'true'}
+        self.active = ({'enable': 'false', 'repeat_blade': 'true' if b'repeat_blade: true' in data else 'false'}
                        if b'[plus4_cutter_tension]' in data else None)
+        if self.macro.exists():
+            m = re.search(rb'^variable_end_unload_retry: ([01])$', self.macro.read_bytes(), re.M)
+            self.recut_runtime = int(m[1]) if m else None
 
     def change(self, install):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -164,6 +184,98 @@ class CutterHelper(unittest.TestCase):
             self.ns['status_report']()
         self.assertIn('Runtime enabled: True', out.getvalue())
         self.assertEqual(self.restarts, 1)
+
+    def recut_fixture(self, old=False):
+        self.config.write_bytes(b'[include gcode_macro.cfg]\n' + self.original)
+        text=(ROOT/'Fluidd/gcode_macro.cfg').read_text()
+        versions=json.loads(gzip.decompress(base64.b64decode(self.ns['RECUT_REGIONS'])))
+        if old:
+            for new, before in zip(versions[-1], versions[0]):
+                self.assertEqual(text.count(new), 1)
+                text=text.replace(new,before,1)
+            self.recut_runtime=None
+        else:
+            self.recut_runtime=1
+        # User calibration outside the managed sections must remain intact.
+        text=text.replace('(-0.15 + printer.gcode_move.homing_origin.z)',
+                          '(-0.07 + printer.gcode_move.homing_origin.z)')
+        self.macro.write_text(text)
+
+    def recut_change(self, enable):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.ns['recut_change'](enable, ROOT, self.root/'backup')
+
+    def test_recut_installs_prerequisite_without_double_cut(self):
+        self.recut_fixture(old=True)
+        self.recut_change(True)
+        text=self.macro.read_text()
+        self.assertIn('variable_end_unload_retry: 1',text)
+        self.assertIn('[gcode_macro _PLUS_END_RECUT]',text)
+        self.assertIn('(-0.07 + printer.gcode_move.homing_origin.z)',text)
+        self.assertEqual(self.target.read_bytes(),self.source)
+        self.assertIn(b'enable: false',self.config.read_bytes())
+        self.assertIn(b'repeat_blade: false',self.config.read_bytes())
+        self.assertEqual(self.recut_runtime,1)
+        before=(self.config.read_bytes(),self.target.read_bytes())
+        self.recut_change(False)
+        self.assertEqual(before,(self.config.read_bytes(),self.target.read_bytes()))
+        self.assertEqual(self.recut_runtime,0)
+        self.assertEqual(self.restarts,2)
+        self.recut_change(False)
+        self.assertEqual(self.restarts,2)
+
+    def test_recut_preserves_double_cut_and_recovered_marker(self):
+        self.recut_fixture()
+        self.change(True)
+        self.retry='QDE_004_009_2'
+        self.recovered=True
+        before=(self.config.read_bytes(),self.target.read_bytes())
+        self.recut_change(False)
+        self.recut_change(True)
+        self.assertEqual(self.recut_runtime,1)
+        self.assertEqual(before,(self.config.read_bytes(),self.target.read_bytes()))
+        self.assertEqual(self.retry,'QDE_004_009_2')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.ns['recut_status']()
+        self.assertIn('startup: enabled',out.getvalue())
+
+    def test_double_cut_uninstall_retains_enabled_recut(self):
+        self.recut_fixture()
+        self.change(True)
+        before = self.macro.read_bytes()
+        self.change(False)
+        self.assertEqual(self.macro.read_bytes(), before)
+        self.assertEqual(self.target.read_bytes(), self.source)
+        self.assertEqual(self.recut_runtime, 1)
+        self.assertEqual(self.active['repeat_blade'], 'false')
+        self.recut_change(False)
+        self.change(False)
+        self.assertFalse(self.target.exists())
+
+    def test_recut_refuses_changed_macro_or_active_print(self):
+        self.recut_fixture(old=True)
+        before=self.macro.read_bytes()
+        self.macro.write_bytes(before.replace(b'variable_postprint_chamber_exhaust: 0',
+                                             b'variable_postprint_chamber_exhaust: 1',1))
+        with self.assertRaisesRegex(RuntimeError,'Unrecognized'):
+            self.recut_change(True)
+        self.assertFalse(self.target.exists())
+        self.macro.write_bytes(before)
+        self.print_state='printing'
+        with self.assertRaisesRegex(RuntimeError,'not idle'):
+            self.recut_change(True)
+        self.assertEqual(self.macro.read_bytes(),before)
+        self.assertEqual(self.restarts,0)
+
+    def test_recut_matches_previous_installed_revision(self):
+        self.recut_fixture()
+        versions=json.loads(gzip.decompress(base64.b64decode(self.ns['RECUT_REGIONS'])))
+        text=self.macro.read_text()
+        for new, prior in zip(versions[-1],versions[1]):
+            text=text.replace(new,prior,1)
+        data=text.encode()
+        self.assertEqual(self.ns['recut_macro_for'](data,True),
+                         data.replace(b'variable_end_unload_retry: 0',b'variable_end_unload_retry: 1',1))
 
     def test_known_config_preserves_comments_refuses_unknown_options(self):
         original = b'[plus4_cutter_tension]\n# keep this\nenable: false\nrepeat_blade: false\n\n[printer]\n'

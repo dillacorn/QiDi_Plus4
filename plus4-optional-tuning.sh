@@ -1554,6 +1554,8 @@ cutter_action() {
         return 1
     fi
     python3 - "$action" "$script_dir" "$BACKUP_ROOT" <<'PLUS4_CUTTER_PY'
+import base64
+import gzip
 import hashlib
 import json
 import os
@@ -1581,6 +1583,8 @@ FIRMWARE_HASHES = {
 SOURCE_URL = ('https://raw.githubusercontent.com/dillacorn/QiDi_Plus4/main/'
               'Fluidd/klipper-extras/' + SOURCE_FILE)
 URL = 'http://127.0.0.1:7125'
+# Reviewed macro regions: pre-recut, first recut revision, default-enabled revision.
+RECUT_REGIONS = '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'
 
 
 def require(ok, message):
@@ -1614,7 +1618,7 @@ def locate(info):
     return config, extras, target
 
 
-def preflight():
+def preflight(allow_recovered_retry=False):
     info = api('/printer/info')
     require(info.get('state') == 'ready', 'Klipper must be ready')
     status = query('print_stats', 'virtual_sdcard', 'pause_resume', 'heaters',
@@ -1628,9 +1632,25 @@ def preflight():
     values = query(*heaters)
     require(all(float(values[name]['target']) == 0 for name in heaters), 'A heater is active')
     sv = status['save_variables']['variables']
-    require(int(status['box_extras']['box_button_state']) == 0
-            and int(sv['is_tool_change']) == 0 and sv['retry_step'] is None,
+    hub = status['box_extras']
+    recovered = False
+    if allow_recovered_retry and sv['retry_step'] is not None:
+        match = re.fullmatch(r'QDE_004_009_([0-3])', str(sv['retry_step']))
+        slot = 'slot' + match.group(1) if match else None
+        if match and sv.get('box_count') == 1 and sv.get('enable_box') == 1:
+            hall = query('hall_filament_width_sensor')['hall_filament_width_sensor']
+            recovered = (sv.get('last_load_slot') in ('slot-1', slot)
+                         and sv.get('slot_sync') == 'slot-1'
+                         and all(sv.get('slot%d' % i) in (0, 1) for i in range(4))
+                         and all(sv.get('slot%d' % i, 0) in (0, 1) for i in range(4, 16))
+                         and hub.get('b_endstop_state') == 1 and hub.get('e_endstop_state') == 0
+                         and 0 <= float(hall['Diameter']) <= 0.5
+                         and sv.get('load_retry_num', 0) >= 1000 and sv['load_retry_num'] % 1000 == 0)
+    require(int(hub['box_button_state']) == 0 and int(sv['is_tool_change']) == 0
+            and (sv['retry_step'] is None or recovered),
             'AMS busy or recovery pending; resolve through normal Box controls')
+    if recovered:
+        print('Known recovered retry marker preserved; startup will recheck it normally.')
     require(not api('/server/job_queue/status')['queued_jobs'], 'A print is queued')
     return info, status['configfile']['config'].get(SECTION)
 
@@ -1639,7 +1659,7 @@ def disabled(value):
     return str(value).strip().lower() in ('false', '0', 'no', 'off')
 
 
-def config_for(original, active, install):
+def config_for(original, active, install, repeat_blade=True):
     # Only a root-file section with known options is eligible. Never rewrite
     # other sections, includes, user calibration, or automatic SAVE_CONFIG.
     text = original.decode('utf-8')
@@ -1666,13 +1686,13 @@ def config_for(original, active, install):
         # Keep comments and blank lines; replace only header/known options.
         keep = [line for line in lines[start + 1:end] if not line.strip() or line.lstrip().startswith(('#', ';'))]
         lines[start:end] = (['[plus4_cutter_tension]\n', 'enable: false\n',
-                             'repeat_blade: true\n'] if install else []) + keep
+                             'repeat_blade: %s\n' % ('true' if repeat_blade else 'false')] if install else []) + keep
     elif install:
         start = next((i for i, line in enumerate(lines) if line.startswith('#*#')), len(lines))
         if start and not lines[start - 1].endswith(('\n', '\r')):
             lines[start - 1] += '\n'
         lines[start:start] = ['\n[plus4_cutter_tension]\n', 'enable: false\n',
-                              'repeat_blade: true\n', '\n']
+                              'repeat_blade: %s\n' % ('true' if repeat_blade else 'false'), '\n']
     return ''.join(lines).encode('utf-8')
 
 
@@ -1749,6 +1769,22 @@ def change(install, script_dir, backup_root):
         live = query(SECTION)[SECTION]
         require(not live.get('busy') and not live.get('stroke_busy') and live.get('enabled') is False,
                 'Cutter busy or feeder hold enabled')
+    # Do not remove the shared prerequisite while end-of-print retry is
+    # configured or active. Refuse inconsistent runtime/disk state.
+    retain_shared = False
+    macro_snapshot = None
+    macro = config.parent / 'gcode_macro.cfg'
+    if not install and macro.exists():
+        macro = recut_macro_path(config)
+        macro_snapshot = macro.read_bytes()
+        if b'variable_end_unload_retry:' in macro_snapshot:
+            recut_macro_for(macro_snapshot, False)
+            live_retry = query('gcode_macro PRINT_END')['gcode_macro PRINT_END'].get('end_unload_retry')
+            require(live_retry in (0, 1), 'Unknown live End-of-Print Recut setting')
+            retain_shared = (b'variable_end_unload_retry: 1\n' in macro_snapshot or live_retry == 1)
+    if retain_shared:
+        require(active is not None and old_source is not None and digest(old_source) == SOURCE_HASH
+                and live.get('compatible') is True, 'Recut prerequisite inconsistent; use End-of-Print Recut controls first')
     if install:
         for name, expected in FIRMWARE_HASHES.items():
             path = extras / name
@@ -1760,11 +1796,12 @@ def change(install, script_dir, backup_root):
         if active is None and old_source is None:
             print('Double Cut: already uninstalled')
             return
-    desired = config_for(original, active, install)
+    desired = config_for(original, active, install or retain_shared, repeat_blade=install)
     old_pid = unit_pid()
     latest, latest_active = preflight()
     require(locate(latest) == (config, extras, target) and latest_active == active
             and config.read_bytes() == original and
+            (macro_snapshot is None or macro.read_bytes() == macro_snapshot) and
             (target.read_bytes() if target.exists() else None) == old_source,
             'Printer files or config changed during preflight')
     backup_base = Path(backup_root) / 'double-cut'
@@ -1781,10 +1818,11 @@ def change(install, script_dir, backup_root):
             atomic_write(target, source, file_metadata)
         if desired != original:
             atomic_write(config, desired, config_metadata)
-        if not install and target.exists():
+        if not install and not retain_shared and target.exists():
             target.unlink()
         require(config.read_bytes() == desired
-                and (target.read_bytes() == source if install else not target.exists()),
+                and (target.read_bytes() == (source if install else old_source)
+                     if install or retain_shared else not target.exists()),
                 'Written files failed verification')
     except BaseException:
         if old_source is not None:
@@ -1815,6 +1853,15 @@ def change(install, script_dir, backup_root):
                         and runtime.get('enabled') is False
                         and digest(target.read_bytes()) == SOURCE_HASH,
                         'Double Cut runtime/config verification failed: ' + str(runtime))
+            elif retain_shared:
+                runtime = query(SECTION)[SECTION]
+                require(current_active is not None and runtime.get('compatible') is True
+                        and runtime.get('stroke_enabled') is False and runtime.get('enabled') is False
+                        and digest(target.read_bytes()) == SOURCE_HASH
+                        and macro.read_bytes() == macro_snapshot,
+                        'Shared cutter prerequisite verification failed')
+                print('PASS: Double Cut disabled; End-of-Print Recut prerequisite retained')
+                return
             else:
                 require(current_active is None and not target.exists() and
                         SECTION not in api('/printer/objects/list')['objects'],
@@ -1826,10 +1873,146 @@ def change(install, script_dir, backup_root):
     raise RuntimeError('Restart/verification incomplete; do not print. Backup: %s; last status: %s' % (backup, last_error))
 
 
+
+def recut_macro_path(config):
+    macro = config.parent / 'gcode_macro.cfg'
+    require(macro.is_file() and not macro.is_symlink()
+            and re.search(r'^\[include gcode_macro\.cfg\]\s*$', config.read_text(), re.M),
+            'Cannot identify the regular included live gcode_macro.cfg')
+    return macro
+
+
+def recut_macro_for(original, enable):
+    text = original.decode('utf-8')
+    regions = json.loads(gzip.decompress(base64.b64decode(RECUT_REGIONS)))
+    flag = 'variable_end_unload_retry: '
+    normalized = text.replace(flag + '1\n', flag + '0\n')
+    # Preserve all bytes outside the exact reviewed sections, including Z offset.
+    if flag in text or '[gcode_macro _PLUS_END_RECUT]' in text:
+        require(text.count(flag + '0\n') + text.count(flag + '1\n') == 1,
+                'Unexpected recut option or duplicate section')
+        require(any(all(normalized.count(b.replace(flag + '1\n', flag + '0\n')) == 1
+                            for b in revision) for revision in regions[1:]),
+                'Unrecognized recut macro revision; refusing to edit')
+        return normalized.replace(flag + '0\n', flag + ('1\n' if enable else '0\n'), 1).encode()
+    if not enable:
+        return original
+    require(all(text.count(b) == 1 for b in regions[0]),
+            'Unrecognized pre-recut macro regions; install the matching repository macros first')
+    for before, after in zip(regions[0], regions[-1]):
+        text = text.replace(before, after, 1)
+    return text.encode()
+
+
+def recut_status():
+    info = api('/printer/info')
+    config, _, target = locate(info)
+    text = recut_macro_path(config).read_text()
+    matches = re.findall(r'^variable_end_unload_retry: ([01])$', text, re.M)
+    if not matches:
+        print('End-of-Print Recut: not installed')
+        return
+    require(len(matches) == 1, 'Duplicate recut options')
+    recut_macro_for(text.encode(), False)
+    runtime = query('gcode_macro PRINT_END')['gcode_macro PRINT_END'].get('end_unload_retry')
+    active = query('configfile')['configfile']['config'].get(SECTION)
+    compatible = (active is not None and target.is_file() and digest(target.read_bytes()) == SOURCE_HASH
+                  and query(SECTION)[SECTION].get('compatible') is True)
+    print('End-of-Print Recut startup:', 'enabled' if matches[0] == '1' else 'disabled')
+    print('Runtime setting:', runtime)
+    print('Shared cutter extension compatible:', compatible)
+
+
+def recut_change(enable, script_dir, backup_root):
+    info, active = preflight(allow_recovered_retry=True)
+    config, extras, target = locate(info)
+    macro = recut_macro_path(config)
+    originals = {macro: macro.read_bytes(), config: config.read_bytes(),
+                 target: target.read_bytes() if target.exists() else None}
+    desired = {macro: recut_macro_for(originals[macro], enable)}
+    if not enable and desired[macro] == originals[macro] and b'variable_end_unload_retry:' not in originals[macro]:
+        print('End-of-Print Recut: not installed')
+        return
+    if active is not None:
+        runtime = query(SECTION)[SECTION]
+        require(runtime.get('busy') is False and runtime.get('stroke_busy') is False, 'Cutter busy')
+    if enable:
+        for name, expected in FIRMWARE_HASHES.items():
+            path = extras / name
+            require(path.is_file() and digest(path.read_bytes()) == expected, 'Unsupported firmware: ' + name)
+        if active is None:
+            # Install only the shared prerequisite, with both other options off.
+            require(originals[target] is None or digest(originals[target]) in KNOWN_HASHES,
+                    'Unknown cutter extra; refusing overwrite')
+            desired[target] = read_source(script_dir)
+            desired[config] = config_for(originals[config], None, True, repeat_blade=False)
+        else:
+            require(originals[target] is not None and digest(originals[target]) == SOURCE_HASH
+                    and runtime.get('compatible') is True,
+                    'Shared cutter extra incompatible; update it separately')
+    expected = int(enable)
+    already = query('gcode_macro PRINT_END')['gcode_macro PRINT_END'].get('end_unload_retry')
+    if all(originals[path] == data for path, data in desired.items()) and already == expected:
+        print('End-of-Print Recut already configured and active:', bool(enable))
+        return
+    old_pid = unit_pid()
+    latest, latest_active = preflight(allow_recovered_retry=True)
+    require(locate(latest) == (config, extras, target) and latest_active == active
+            and all((p.read_bytes() if p.exists() else None) == value for p, value in originals.items()),
+            'Printer files changed during preflight')
+    backup_base = Path(backup_root) / 'end-recut'
+    backup_base.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix='change-', dir=str(backup_base)))
+    metadata = {}
+    for path in desired:
+        if originals[path] is not None:
+            shutil.copy2(str(path), str(backup / path.name))
+            require((backup / path.name).read_bytes() == originals[path], 'Backup verification failed')
+        metadata[path] = path.stat() if path.exists() else (extras/'box_extras.so').stat()
+    print('Backup:', backup, flush=True)
+    written = []
+    try:
+        for path, data in desired.items():
+            if originals[path] != data:
+                atomic_write(path, data, metadata[path])
+                written.append(path)
+            require(path.read_bytes() == data, 'Write verification failed')
+    except BaseException:
+        for path in reversed(written):
+            if originals[path] is None:
+                require(path.read_bytes() == desired[path], 'File changed; restore manually')
+                path.unlink()
+            else:
+                atomic_write(path, originals[path], metadata[path])
+        raise
+    print('Restarting Klipper to apply persistent retry setting...', flush=True)
+    subprocess.run(['systemctl', 'restart', 'klipper.service'], check=True)
+    last_error = 'not ready'
+    for _ in range(40):
+        time.sleep(2)
+        try:
+            require(api('/printer/info').get('state') == 'ready', 'Klipper not ready')
+            require(unit_pid() != old_pid, 'Klipper process did not restart')
+            require(all(p.read_bytes() == d for p,d in desired.items()), 'Config changed during restart')
+            settings = query('gcode_macro PRINT_END')['gcode_macro PRINT_END']
+            require(settings.get('end_unload_retry') == expected, 'Recut setting not active')
+            if enable:
+                require(query(SECTION)[SECTION].get('compatible') is True, 'Cutter compatibility failed')
+            print('PASS: End-of-Print Recut ' + ('enabled persistently' if enable else 'disabled persistently'))
+            return
+        except Exception as error:
+            last_error = str(error)
+    raise RuntimeError('Restart/verification incomplete; do not print. Backup: %s; last status: %s' % (backup, last_error))
+
+
 def main():
     action, script_dir, backup_root = sys.argv[1:]
     if action == 'status':
         status_report()
+    elif action == 'recut-status':
+        recut_status()
+    elif action in ('recut-enable', 'recut-disable'):
+        recut_change(action == 'recut-enable', script_dir, backup_root)
     else:
         require(action in ('install', 'uninstall'), 'Unknown action')
         change(action == 'install', script_dir, backup_root)
@@ -1839,7 +2022,7 @@ if __name__ == '__main__':
     try:
         main()
     except Exception as error:
-        print('Double Cut: ' + str(error), file=sys.stderr)
+        print('Cutter controls: ' + str(error), file=sys.stderr)
         sys.exit(1)
 PLUS4_CUTTER_PY
 }
@@ -1851,7 +2034,7 @@ cutter_menu() {
         echo "QiDi Plus4 - Double Cut"
         echo
         echo "1. Install / enable Double Cut"
-        echo "2. Uninstall / restore stock cutting"
+        echo "2. Disable Double Cut / remove if unused"
         echo "3. View Double Cut status"
         echo "4. Back"
         read -r -p "Selection [1-4]: " choice
@@ -1876,6 +2059,37 @@ cutter_menu() {
     done
 }
 
+recut_menu() {
+    local choice
+    while true; do
+        clear
+        echo "QiDi Plus4 - End-of-Print Recut"
+        echo "1. Install / enable persistent retry"
+        echo "2. Disable persistent retry"
+        echo "3. View End-of-Print Recut status"
+        echo "4. Back"
+        read -r -p "Selection [1-4]: " choice
+        case "$choice" in
+            1|2)
+                echo "Only reviewed filament macros/shared cutter prerequisite are changed; Klipper restarts."
+                if ask_yes_no "Printer idle, no queued jobs, all heaters off, filament path clear?" n; then
+                    if [ "$choice" = "1" ]; then
+                        cutter_action recut-enable || echo "Enable not verified. Retain output and backups."
+                    else
+                        cutter_action recut-disable || echo "Disable not verified. Retain output and backups."
+                    fi
+                else
+                    echo "Cancelled."
+                fi
+                ;;
+            3) cutter_action recut-status || echo "Status unavailable." ;;
+            4|q|Q) return 0 ;;
+            *) echo "Invalid selection." ;;
+        esac
+        read -r -p "Press Enter to continue..." _
+    done
+}
+
 main_menu() {
     require_root
 
@@ -1889,17 +2103,19 @@ main_menu() {
         echo "2. Undo optimizations"
         echo "3. View status"
         echo "4. Double Cut"
-        echo "5. Exit"
+        echo "5. End-of-Print Recut"
+        echo "6. Exit"
         echo
 
-        read -r -p "Selection [1-5]: " choice
+        read -r -p "Selection [1-6]: " choice
 
         case "$choice" in
             1) do_apply_menu ;;
             2) do_undo_menu ;;
             3) status_report ;;
             4) cutter_menu ;;
-            5|q|Q) clear; exit 0 ;;
+            5) recut_menu ;;
+            6|q|Q) clear; exit 0 ;;
             *) echo "Invalid selection."; sleep 1 ;;
         esac
     done

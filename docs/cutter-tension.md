@@ -83,9 +83,7 @@ Run the existing `plus4-optional-tuning.sh` on the printer and select
 backs up the live files, sets `repeat_blade: true` and `enable: false`,
 restarts the Klipper service (not merely the configuration), and verifies
 runtime activation. It refuses printing, heating, paused or queued jobs,
-and unresolved AMS recovery. Uninstall removes only the recognized cutter
-extension and its known configuration section, then verifies stock behavior
-is restored. Both actions preserve printer calibration and other settings.
+and unresolved AMS recovery. Disable/uninstall disables the repeated blade cycle while retaining the shared extension if End-of-Print Recut is enabled. Otherwise it removes only the recognized cutter extension and its known configuration section, then verifies stock behavior is restored. Both actions preserve printer calibration and other settings.
 Status is read-only; neither routine initiates filament motion or heating.
 An existing feeder-hold configuration must be disabled separately first.
 A standalone helper fetches the matching source from the public repository
