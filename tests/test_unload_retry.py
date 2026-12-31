@@ -80,11 +80,14 @@ class Stepper:
                 r.sv['retry_step']='QDE_004_008_'+self.slot[4:]
             if outcome == 'sensor_disagreement':
                 r.hub['e_endstop_state'] = 0
+            if outcome in ('partial_failure', 'partial_no_pause'):
+                r.hub['e_endstop_state'] = 0
+                r.hall['Diameter'] = .1
             if outcome == 'wrong_slot':
                 r.sv['retry_step'] = 'QDE_004_009_0'
             if outcome == 'unsafe_park':
                 r.set_position(95, 310)
-            if outcome != 'no_pause':
+            if outcome not in ('no_pause', 'partial_no_pause'):
                 r.gcode.run_script_from_command('PAUSE')
             if outcome == 'second_pause':
                 r.gcode.run_script_from_command('PAUSE')
@@ -167,6 +170,8 @@ class Gcode:
                 self.ready_gcode_handlers['CUT_FILAMENT'](Command({'T': int(t[1])} if t else {}))
             elif line.startswith('MOVE_TO_TRASH'):
                 r.set_position(95,324)
+                if line == 'MOVE_TO_TRASH SKIP_Z35=1' and r.post_recut is not None:
+                    r.post_recut(r)
             elif line.startswith('SAVE_VARIABLE '):
                 import ast
                 parts=dict(x.split('=',1) for x in line.split()[1:])
@@ -186,6 +191,7 @@ class Gcode:
 class Rig:
     def __init__(self, mode='tool', outcomes=('failure','success'), slot=2, flag=1):
         self.events, self.outcomes = [], list(outcomes)
+        self.post_recut = None
         self.mode, self.slot = mode, 'slot%d' % slot
         self.tool, self.now = slot, 10
         self.sv = dict(box_count=1, enable_box=1, is_tool_change=int(mode=='tool'),
@@ -252,6 +258,142 @@ class UnloadRetry(unittest.TestCase):
     def clean(self,r):
         self.assertFalse(r.ext.retry_busy)
         self.assertNotIn('run_script_from_command',vars(r.gcode))
+
+    @staticmethod
+    def partial_recut(r):
+        # Captured December 31 end failure: same slot=-2, marker/counter
+        # retained, B=0 E=0. Hall .1 is the corroborating simulated reading;
+        # the actual after-error Hall sample may have been cleared.
+        r.hub.update(b_endstop_state=0, e_endstop_state=0)
+        r.hall['Diameter'] = .1
+
+    def assert_final_macro_retreat(self, r):
+        # Pass the exact returned Python state through the shipped Jinja
+        # finish macro, not a stand-in retreat implementation.
+        from test_filament_lifecycle import fixture, render
+        p = fixture(1, r.tool, r.end['filament_source'])
+        p['save_variables']['variables'].update(r.sv)
+        p['box_extras'].update(r.hub)
+        p['hall_filament_width_sensor'].update(r.hall)
+        p['print_stats'].update(r.print)
+        p['virtual_sdcard'].update(r.sd)
+        p['pause_resume'].update(r.pause)
+        for key in ('position', 'gcode_position'):
+            p['gcode_move'][key] = dict(zip('xyz', r.move[key][:3]))
+        p['toolhead']['homed_axes'] = r.head['homed_axes']
+        p['gcode_macro PRINT_END'].update(r.end)
+        out = render('_PLUS_END_UNLOAD_CHECK', p, SOURCE=r.end['filament_source'],
+                     SLOT=r.slot, TOOL=r.tool, MAX_LAYER_Z=40, ATTEMPT=1)
+        self.assertIn('TURN_OFF_HEATERS', out)
+        self.assertIn('DISABLE_BOX_HEATER', out)
+        self.assertIn('G1 Y290 F12000', out)
+        self.assertIn('G1 X90 Y290 F12000', out)
+        self.assertLess(out.index('G1 Y290'), out.index('G1 X90'))
+        self.assertIn('Box unload failed', out)
+        self.assertNotIn('Box reports', out)
+        self.assertNotIn('CUT_FILAMENT', out)
+        self.assertNotIn('EXTRUDER_UNLOAD', out)
+        self.assertNotIn('_PLUS_END_RECUT', out)
+        self.assertNotIn('SAVE_VARIABLE', out)
+
+    def test_owned_end_recut_partial_path_runs_one_native_unload(self):
+        for source in ('AMS_MANAGED', 'AMS_DIRECT'):
+            for slot in range(4):
+                with self.subTest(source=source, slot=slot):
+                    r = self.rig('end', ('failure', 'success_stale'), slot=slot)
+                    r.end['filament_source'] = source
+                    r.post_recut = self.partial_recut
+                    r.unload()
+                    self.assertEqual(r.count('unload'), 2)
+                    self.assertEqual(r.count('cut'), 1)
+                    self.assertIsNone(r.sv['retry_step'])
+                    self.assertIn('retry verified unloaded', r.ext.retry_last)
+                    self.assertNotIn('stock pause', r.events)
+                    self.clean(r)
+
+    def test_partial_second_end_failure_returns_to_verified_retreat(self):
+        for outcome in ('partial_failure', 'partial_no_pause'):
+            with self.subTest(outcome=outcome):
+                r = self.rig('end', ('failure', outcome), slot=3)
+                r.post_recut = self.partial_recut
+                r.unload()
+                self.assertEqual(r.count('cut'), 1)
+                self.assertEqual(r.count('unload'), 2)
+                self.assertEqual(r.count('save'), 0)
+                self.assertEqual(r.sv['retry_step'], 'QDE_004_009_3')
+                self.assertEqual(r.sv['load_retry_num'], 2000)
+                self.assertFalse(r.pause['is_paused'])
+                self.assert_final_macro_retreat(r)
+                self.clean(r)
+
+    def test_ambiguous_post_recut_same_slot_returns_without_another_unload(self):
+        # E clears but the pre-error Hall reading is missing or disagrees.
+        for diameter in (-1, 1.75):
+            with self.subTest(diameter=diameter):
+                r = self.rig('end', ('failure',), slot=3)
+                def changed(r):
+                    self.partial_recut(r)
+                    r.hall['Diameter'] = diameter
+                r.post_recut = changed
+                r.unload()
+                self.assertEqual(r.count('cut'), 1)
+                self.assertEqual(r.count('unload'), 1)
+                self.assertEqual(r.count('save'), 0)
+                self.assertEqual(r.sv['load_retry_num'], 1000)
+                self.assert_final_macro_retreat(r)
+                self.clean(r)
+
+    def test_partial_initial_failure_and_midprint_recut_remain_blocked(self):
+        r = self.rig('end', ('partial_failure',))
+        r.unload()
+        self.assertEqual(r.count('unload'), 1)
+        self.assertEqual(r.count('cut'), 0)
+        self.assertTrue(r.pause['is_paused'])
+        self.clean(r)
+        r = self.rig('tool', ('failure',))
+        r.post_recut = self.partial_recut
+        r.initial_cut()
+        with self.assertRaisesRegex(RuntimeError, 'Post-recut filament state ambiguous'):
+            r.unload()
+        self.assertEqual(r.count('unload'), 1)
+        self.assertEqual(r.count('cut'), 2)
+        self.assertEqual(r.count('save'), 0)
+        self.clean(r)
+
+    def test_partial_recut_refuses_changed_context_and_unknown_fault(self):
+        changes = [lambda r: r.sv.update(retry_step='QDE_004_009_0'),
+                   lambda r: r.sv.update(load_retry_num=2000),
+                   lambda r: r.sv.update(slot0=2),
+                   lambda r: r.hub.update(box_button_state=1),
+                   lambda r: r.head.update(homed_axes='xy'),
+                   lambda r: r.set_position(95, 310),
+                   lambda r: setattr(r.gcode, 'abort_epoch', 1),
+                   lambda r: r.print.update(state='error'),
+                   lambda r: r.print['info'].update(current_layer=99),
+                   lambda r: r.end.update(filament_source='EXTERNAL')]
+        for i, mutate in enumerate(changes):
+            with self.subTest(case=i):
+                r = self.rig('end', ('failure',), slot=3)
+                def changed(r):
+                    self.partial_recut(r)
+                    mutate(r)
+                r.post_recut = changed
+                with self.assertRaisesRegex(RuntimeError, 'Post-recut'):
+                    r.unload()
+                self.assertEqual(r.count('unload'), 1)
+                self.assertEqual(r.count('cut'), 1)
+                self.assertEqual(r.count('save'), 0)
+                self.clean(r)
+
+    def test_second_end_exception_does_not_request_retreat(self):
+        r = self.rig('end', ('failure', 'exception'), slot=3)
+        r.post_recut = self.partial_recut
+        with self.assertRaisesRegex(RuntimeError, 'native unload exception'):
+            r.unload()
+        self.assertEqual(r.count('unload'), 2)
+        self.assertEqual(r.count('cut'), 1)
+        self.assertNotIn('retreat requested', r.ext.retry_last)
+        self.clean(r)
 
     def test_all_slots_midprint_and_end_recover_once(self):
         for mode in ('tool','end'):

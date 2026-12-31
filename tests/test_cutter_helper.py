@@ -108,6 +108,10 @@ class CutterHelper(unittest.TestCase):
 
     def test_source_hash_and_round_trip(self):
         self.assertEqual(hashlib.sha256(self.source).hexdigest(), self.ns['SOURCE_HASH'])
+        self.assertEqual(gzip.decompress(base64.b64decode(self.ns['CUTTER_SOURCE'])), self.source)
+        # Existing unified retry installations must remain eligible to upgrade.
+        self.assertIn('b19d3bc4af0bf8e93e37bc618da2bedeaacbbf4b68edf4b5d3ef8b263cfc26a3',
+                      self.ns['KNOWN_HASHES'])
         self.change(True)
         self.assertEqual(self.target.read_bytes(), self.source)
         self.assertIn(b'repeat_blade: true', self.config.read_bytes())

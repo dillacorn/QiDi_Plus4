@@ -351,6 +351,17 @@ class CutterTension:
         return (s['print'].get('filename'), info.get('total_layer'), info.get('current_layer'))
 
     @staticmethod
+    def same_slot_failure(s, slot):
+        sv = s['sv']
+        active = [f'slot{i}' for i in range(16)
+                  if sv.get(f'slot{i}', -99 if i < 4 else 0) not in (0, 1)]
+        retry = sv.get('load_retry_num', 0)
+        return (sv.get('last_load_slot') == slot and active == [slot]
+                and sv.get(slot) == -2 and sv.get('slot_sync') == 'slot-1'
+                and sv.get('retry_step') == 'QDE_004_009_' + slot[4:]
+                and type(retry) is int and retry >= 1000 and retry % 1000 == 0)
+
+    @staticmethod
     def state_of(s, slot):
         sv, hub = s['sv'], s['hub']
         active = [f'slot{i}' for i in range(16)
@@ -361,9 +372,7 @@ class CutterTension:
         clear = (hub.get('box_button_state') == 0 and hub.get('b_endstop_state') == 1
                  and hub.get('e_endstop_state') == 0 and 0 <= s['hall'].get('Diameter', -1) <= 0.5)
         retry = sv.get('load_retry_num', 0)
-        if (identity and occupied and sv.get(slot) == -2 and sv.get('slot_sync') == 'slot-1'
-                and sv.get('retry_step') == 'QDE_004_009_' + slot[4:]
-                and type(retry) is int and retry >= 1000 and retry % 1000 == 0):
+        if occupied and CutterTension.same_slot_failure(s, slot):
             return 'failed'
         if (identity and occupied and sv.get(slot) == 2 and sv.get('retry_step') is None
                 and sv.get('slot_sync') in (slot, 'slot-1')):
@@ -379,6 +388,28 @@ class CutterTension:
                     and type(retry) is int and retry >= 0 and retry % 1000 == 0):
                 return 'resolved'
         return 'unknown'
+
+    @staticmethod
+    def partial_recut_failure(s, slot, counter):
+        # A recut can clear the extruder path before the filament leaves the
+        # Box hub. This is NOT an unloaded state. Only an owned end-of-print
+        # retry can use this exact transition to request the native unload.
+        hub = s['hub']
+        return (CutterTension.same_slot_failure(s, slot)
+                and s['sv'].get('load_retry_num') == counter
+                and hub.get('box_button_state') == 0
+                and hub.get('b_endstop_state') == 0 and hub.get('e_endstop_state') == 0
+                and 0 <= s['hall'].get('Diameter', -1) <= 0.5)
+
+    def end_failure_retreat_allowed(self, s, ctx, counters):
+        # Delegate to PRINT_END's fresh, guarded retreat, never to the generic
+        # motionless error handler. Filament sensor agreement is not required
+        # to retain a known same-slot fault; no feeder action or clearing of
+        # the retry marker is authorized by this predicate.
+        return (ctx['mode'] == 'end' and self.retry_context(s, ctx)
+                and s['hub'].get('box_button_state') == 0
+                and self.same_slot_failure(s, ctx['slot'])
+                and s['sv'].get('load_retry_num') in counters)
 
     def retry_context(self, s, ctx, parked=True):
         slot, tool, mode = ctx['slot'], ctx['tool'], ctx['mode']
@@ -480,7 +511,7 @@ class CutterTension:
             return original(native)
         return self.retry_unload(native, original, ctx)
 
-    def native_unload(self, gcmd, original, ctx, defer):
+    def native_unload(self, gcmd, original, ctx, defer, final_counter=None):
         # Only the first known failure (or a known final end-of-print
         # failure) may defer the literal stock PAUSE. Nested scripts and
         # unknown pauses execute immediately. On exceptions fail closed;
@@ -497,7 +528,12 @@ class CutterTension:
             if command == 'PAUSE' and not deferred and not other_pause:
                 try:
                     s = self.retry_snapshot()
-                    eligible = self.retry_context(s, ctx) and self.state_of(s, ctx['slot']) == 'failed'
+                    known_failure = self.state_of(s, ctx['slot']) == 'failed'
+                    # Only the final owned end retry may defer a same-slot
+                    # partial failure with the next native retry counter.
+                    partial_final = (ctx['mode'] == 'end' and final_counter is not None
+                                     and self.partial_recut_failure(s, ctx['slot'], final_counter))
+                    eligible = self.retry_context(s, ctx) and (known_failure or partial_final)
                 except Exception:
                     eligible = False
                 if eligible:
@@ -561,6 +597,7 @@ class CutterTension:
                     self.retry_last = 'stock pause retained'
                     return
                 raise gcmd.error('Unload retry refused; recover using stock Box controls')
+            failure_counter = s['sv']['load_retry_num']
             self.retry_last = 'recutting ' + slot
             logging.info('plus4 cutter retry: one %s recut for %s', ctx['mode'], slot)
             # Same released park and cutter sequence used by the existing
@@ -575,11 +612,22 @@ class CutterTension:
                 raise gcmd.error('Post-recut park not verified')
             state = self.state_of(s, slot)
             if state not in ('clear', 'resolved'):
-                if state not in ('loaded', 'failed'):
+                partial = (ctx['mode'] == 'end'
+                           and self.partial_recut_failure(s, slot, failure_counter))
+                if state not in ('loaded', 'failed') and not partial:
+                    logging.info('plus4 cutter retry: unverified post-recut state for %s: hub=%s extruder=%s hall=%s counter=%s',
+                                 slot, s['hub'].get('b_endstop_state'), s['hub'].get('e_endstop_state'),
+                                 s['hall'].get('Diameter'), s['sv'].get('load_retry_num'))
+                    if self.end_failure_retreat_allowed(s, ctx, (failure_counter,)):
+                        self.retry_last = 'post-recut state ambiguous; end retreat requested: ' + slot
+                        return
                     raise gcmd.error('Post-recut filament state ambiguous; refusing second unload')
+                if partial:
+                    logging.info('plus4 cutter retry: post-recut extruder path clear, hub occupied; one native unload for %s', slot)
                 # A completed model can leave the rear park on known final
                 # failure; tool changes must retain the native second pause.
-                _, other_pause = self.native_unload(gcmd, original, ctx, ctx['mode'] == 'end')
+                _, other_pause = self.native_unload(gcmd, original, ctx, ctx['mode'] == 'end',
+                                                     final_counter=failure_counter+1000)
                 self.printer.lookup_object('toolhead').wait_moves()
                 s = self.retry_snapshot()
                 if other_pause and s['pause'].get('is_paused') is not True:
@@ -611,6 +659,9 @@ class CutterTension:
                 script('PAUSE')
                 if self.status('pause_resume').get('is_paused') is True:
                     return
+            if self.end_failure_retreat_allowed(s, ctx, (failure_counter, failure_counter+1000)):
+                self.retry_last = 'retry not confirmed; end retreat requested: ' + slot
+                return
             raise gcmd.error('Unload retry not confirmed; next tool blocked')
         except BaseException:
             self.retry_last = 'retry aborted; stock recovery required'

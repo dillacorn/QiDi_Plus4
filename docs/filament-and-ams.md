@@ -65,12 +65,17 @@ before calling the literal `PAUSE` script, and disables the feeder after that
 call. The extension temporarily defers only that specific, corroborated
 pause, waits for the native unload to return and the queued moves to finish,
 and then rechecks context and sensors before requesting **one** additional
-stock cut and, if still occupied, **one** additional native unload. Other
-pauses, cancellations, exceptions, ambiguous state, manual unloads, and
-unsupported firmware are not intercepted. A normal successful unload adds
-no extra cutter or feeder operation.
+stock cut and, if still occupied, **one** additional native unload. At print
+completion only, an owned recut may clear the extruder endstop and Hall path
+while the Box hub remains occupied. If the same failed slot, exact retry
+marker and counter are unchanged, the idle Box may perform that one native
+unload to retract the remaining filament. This does not prove a successful
+cut or unload; normal fresh-state verification still applies. Other pauses,
+cancellations, exceptions, unknown faults, manual unloads, and unsupported
+firmware are not intercepted. A normal successful unload adds no extra cutter
+or feeder operation.
 
-Retry requires the same logical tool, loaded/failed slot, print and layer,
+Starting the recut requires the same logical tool, loaded/failed slot, print and layer,
 active unpaused SD stream, positive matching firmware retry counter,
 idle Box, both path endstops and Hall evidence of filament, hotend extrusion
 permission, unshifted XY coordinates, known homing/limits, and safe park and
@@ -87,13 +92,15 @@ then corroborated the cleared path. No other retry code or slot is cleared.
   pause, or requests it if the native handler did not; an unverified fault
   stops the stream rather than loading the next filament. No automatic
   resume or bypass of the stock recovery state is performed.
-- **Print completion:** a known final unload failure returns to the finish
-  macro without a third retry. With verified homing, park, unshifted XY and
+- **Print completion:** a retained same-slot unload failure returns to the finish
+  macro without a third retry, even when the post-recut filament sensors do
+  not authorize another unload. With verified homing, park, unshifted XY and
   model clearance, the macro withdraws from the rear push bar to X90 Y290
   at the existing Z, and shuts down heat while preserving the unresolved
-  Box marker. An unsafe or unknown position does not receive automatic
-  retreat. Do not resume a completed model. Legacy compatible extensions
-  retain the older guarded end-only retry when the new unload hook is absent.
+  Box marker. A changed fault, unsafe position, cancellation or motion
+  exception does not receive automatic retreat. Do not resume a completed
+  model. Legacy compatible extensions retain the older guarded end-only
+  retry when the new unload hook is absent.
 - The independent Double Cut setting can still repeat a stock blade cycle
   within each cutter invocation. Cut-only external spool, TPU, and legacy
   KEEP flows remain unchanged.
