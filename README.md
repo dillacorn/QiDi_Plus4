@@ -32,6 +32,12 @@ My Orca Slicer settings for the QiDi Plus4, with QiDi Box support and maintained
 
 ## Orca Slicer printer profiles
 
+**Optional bulk import:** [Download Qidi Plus4 - All Android Presets.zip](https://raw.githubusercontent.com/dillacorn/QiDi_Plus4/main/Orca_Slicer/Qidi%20Plus4%20-%20All%20Android%20Presets.zip)
+
+The ZIP contains all four printer modes, ten filament presets, and six process presets. In OrcaSlicer (including Android ports), use **File → Import Configs**, not Open Project. If the ZIP is not accepted, extract it and import the individual JSON files, then select the desired printer, filament, and process.
+
+This standalone export resolves inherited settings using the [OrcaSlicer v2.3.2 factory preset catalog](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.3.2/resources/profiles) (catalog version 2.3.2.60). The [individual source profiles](Orca_Slicer/) remain authoritative; regenerate the optional ZIP whenever they change.
+
 | Profile | Filament path and behavior |
 | --- | --- |
 | `AMS MANAGED` | Normal QiDi Box operation, with AMS startup, loading, unloading, and tool-change management. |
